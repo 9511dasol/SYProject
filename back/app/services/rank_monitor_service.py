@@ -12,7 +12,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
 
@@ -23,6 +23,62 @@ from app.services.rank.report_parser import normalize_keyword
 
 # 연속 이탈 재계산 때 보는 최근 이력 수. breaches_required 상한(10)보다 넉넉하면 된다.
 _STREAK_WINDOW = 30
+
+# "이 키워드가 얼마짜리인가"를 말할 때 보는 기간. 하루치는 요일을 타고, 한 달은
+# 지금 상태를 흐린다 — 주 단위가 광고 운영에서 가장 흔히 비교하는 단위다.
+PERF_WINDOW_DAYS = 7
+
+
+@dataclass
+class PerformanceSummary:
+    """최근 PERF_WINDOW_DAYS 일의 성과 합계 — 순위 옆에 붙는 "얼마짜리" 정보."""
+
+    since: date
+    until: date
+    days: int  # 성과 값이 있던 기록 수 (7일 중 3일만 올렸다면 3)
+    cost: int | None
+    conversions: float | None
+    conv_amount: int | None
+
+    @property
+    def roas(self) -> float | None:
+        """광고비 대비 매출(%). 광고비가 0 이면 비율을 말할 수 없다."""
+        if not self.cost or self.conv_amount is None:
+            return None
+        return self.conv_amount / self.cost * 100
+
+
+def summarize_performance(
+    snapshots_desc: list[KeywordRankSnapshot],
+) -> PerformanceSummary | None:
+    """날짜 내림차순(날짜당 1건) 이력에서 최근 성과를 합친다.
+
+    기준은 오늘이 아니라 **그 감시의 가장 최근 기록 날짜**다. 업로드가 매일이라는
+    보장이 없어서, 오늘 기준으로 자르면 지난주에 올린 사람은 전부 "성과 없음"이 된다.
+    성과 값이 한 건도 없으면 None — 0원으로 보여 주지 않는다.
+    """
+    if not snapshots_desc:
+        return None
+    until = snapshots_desc[0].stat_date
+    floor = until - timedelta(days=PERF_WINDOW_DAYS)
+    window = [
+        s
+        for s in snapshots_desc
+        if s.stat_date > floor
+        and (s.cost is not None or s.conversions is not None or s.conv_amount is not None)
+    ]
+    if not window:
+        return None
+    cost = _sum_optional([s.cost for s in window])
+    conv_amount = _sum_optional([s.conv_amount for s in window])
+    return PerformanceSummary(
+        since=min(s.stat_date for s in window),
+        until=until,
+        days=len(window),
+        cost=int(cost) if cost is not None else None,
+        conversions=_sum_optional([s.conversions for s in window]),
+        conv_amount=int(conv_amount) if conv_amount is not None else None,
+    )
 
 
 def is_breached(
@@ -70,6 +126,26 @@ class IngestSummary:
     updated: int = 0
     unmatched_keywords: list[str] = field(default_factory=list)
     watches_no_data: list[str] = field(default_factory=list)
+
+
+def _sum_optional(values: list) -> float | None:
+    """있는 값만 더한다. 전부 None 이면 None — "모름"을 0 으로 바꾸지 않는다."""
+    present = [v for v in values if v is not None]
+    return sum(present) if present else None
+
+
+def _merge_performance(
+    rows: list[RankObservation],
+) -> tuple[int | None, float | None, int | None]:
+    """관측값 여러 건의 (광고비, 전환수, 전환매출액) 합."""
+    cost = _sum_optional([r.cost for r in rows])
+    conversions = _sum_optional([r.conversions for r in rows])
+    conv_amount = _sum_optional([r.conv_amount for r in rows])
+    return (
+        int(cost) if cost is not None else None,
+        conversions,
+        int(conv_amount) if conv_amount is not None else None,
+    )
 
 
 def _merge_observations(
@@ -150,6 +226,7 @@ def ingest_observations(
     )
     for watch, rows in matched:
         avg_rank, impressions, clicks = _merge_observations(rows)
+        cost, conversions, conv_amount = _merge_performance(rows)
         existing = existing_by_watch.get(watch.id)
         if existing is None:
             db.add(
@@ -160,6 +237,9 @@ def ingest_observations(
                     avg_rank=avg_rank,
                     impressions=impressions,
                     clicks=clicks,
+                    cost=cost,
+                    conversions=conversions,
+                    conv_amount=conv_amount,
                     source=source,
                 )
             )
@@ -168,6 +248,14 @@ def ingest_observations(
             existing.avg_rank = avg_rank
             existing.impressions = impressions
             existing.clicks = clicks
+            # 성과는 "없는 값으로 있는 값을 지우지 않는다". 같은 날짜를 비용·전환
+            # 컬럼이 빠진 보고서로 다시 올렸다고 이미 쌓인 매출이 사라지면 안 된다.
+            if cost is not None:
+                existing.cost = cost
+            if conversions is not None:
+                existing.conversions = conversions
+            if conv_amount is not None:
+                existing.conv_amount = conv_amount
             existing.collected_at = now
             summary.updated += 1
 

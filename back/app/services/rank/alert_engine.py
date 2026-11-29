@@ -22,6 +22,7 @@ from app.models.keyword_watch_model import KeywordWatch
 from app.models.rank_alert_log_model import RankAlertLog
 from app.repositories.keyword_watch_repo import KeywordWatchRepository
 from app.services.mail.base import AbstractMailSender
+from app.services.rank_monitor_service import PERF_WINDOW_DAYS, summarize_performance
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +83,8 @@ class AlertItem:
     curr_rank: float | None
     prev_rank: float | None
     stat_date: str  # "YYYY-MM-DD" — 기록이 없으면 빈 문자열
+    # 최근 7일 전환매출액 — "이 하락이 얼마짜리인가". 성과 데이터가 없으면 None.
+    recent_conv_amount: int | None = None
 
 
 @dataclass
@@ -110,7 +113,10 @@ def collect_alerts(
     locked = repo.lock_for_alert([w.id for w in candidates])
     # 직전·현재 순위는 후보 전체를 한 쿼리로 — 첫 대량 업로드처럼 여럿이 동시에
     # 이탈하면 후보마다 조회하던 예전 방식은 후보 수만큼 왕복이 생겼다.
-    recent_by_watch = repo.recent_desc_bulk([w.id for w in candidates], 2)
+    # 같은 이력으로 최근 성과까지 낸다(창이 2건보다 넉넉하므로 쿼리는 그대로 한 번).
+    recent_by_watch = repo.recent_desc_bulk(
+        [w.id for w in candidates], max(2, PERF_WINDOW_DAYS)
+    )
 
     items: list[AlertItem] = []
     for candidate in candidates:
@@ -122,6 +128,7 @@ def collect_alerts(
         recent = recent_by_watch.get(watch.id, [])
         curr = recent[0] if recent else None
         prev = recent[1] if len(recent) > 1 else None
+        perf = summarize_performance(recent)
         items.append(
             AlertItem(
                 watch=watch,
@@ -129,8 +136,15 @@ def collect_alerts(
                 curr_rank=curr.avg_rank if curr else None,
                 prev_rank=prev.avg_rank if prev else None,
                 stat_date=curr.stat_date.isoformat() if curr else "",
+                recent_conv_amount=perf.conv_amount if perf else None,
             )
         )
+    # 매출이 큰 키워드부터 — 수십 건이 한꺼번에 떨어졌을 때 받는 사람이 맨 위
+    # 몇 줄만 보고도 급한 것을 잡을 수 있어야 한다. 성과를 모르는 것은 뒤로 보낸다.
+    # (정렬은 안정적이라 매출이 같거나 없는 것끼리는 등록 순서가 유지된다.)
+    items.sort(
+        key=lambda i: (i.recent_conv_amount is None, -(i.recent_conv_amount or 0))
+    )
     return items
 
 

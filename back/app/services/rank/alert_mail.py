@@ -12,7 +12,11 @@ from pathlib import Path
 from jinja2 import Environment, FileSystemLoader
 
 from app.services.rank.alert_engine import ALERT_DROP, AlertItem
-from app.services.rank.formatting import device_label as _device_label, rank_label as _rank_label
+from app.services.rank.formatting import (
+    device_label as _device_label,
+    rank_label as _rank_label,
+    won_label as _won_label,
+)
 
 _TEMPLATE_DIR = Path(__file__).parent.parent.parent / "templates"
 
@@ -37,6 +41,10 @@ class RankAlertMailBuilder:
             drops=drops,
             recoveries=recoveries,
             stat_date=stat_dates[-1] if stat_dates else "",
+            # 매출 열은 하락 건 중 하나라도 값이 있을 때만 그린다 — 성과를 쌓지
+            # 않는 계정의 메일에 '-' 만 늘어선 열이 생기지 않게.
+            show_revenue=any(i.recent_conv_amount is not None for i in drops),
             device_label=_device_label,
             rank_label=_rank_label,
+            won_label=_won_label,
         )

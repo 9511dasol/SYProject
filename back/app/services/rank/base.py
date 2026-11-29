@@ -24,6 +24,10 @@ class RankObservation:
     avg_rank: float | None  # None = 노출 없음
     impressions: int = 0
     clicks: int = 0
+    # 성과 지표 — None 은 "출처가 주지 않음"이다(0 과 구분한다).
+    cost: int | None = None  # 광고비(원)
+    conversions: float | None = None  # 전환수
+    conv_amount: int | None = None  # 전환매출액(원)
 
 
 class RankProviderError(Exception):

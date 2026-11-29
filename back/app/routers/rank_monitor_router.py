@@ -27,6 +27,7 @@ from app.schemas.rank_monitor_schema import (
     CollectResponse,
     CollectStatus,
     KeywordInsightResponse,
+    PerformanceOut,
     SnapshotOut,
     SnapshotUploadResponse,
     WatchBulkCreateRequest,
@@ -52,7 +53,13 @@ from app.services.rank.report_parser import (
     normalize_keyword,
     parse_rank_report,
 )
-from app.services.rank_monitor_service import ingest_observations, recompute_streak
+from app.services.rank_monitor_service import (
+    PERF_WINDOW_DAYS,
+    PerformanceSummary,
+    ingest_observations,
+    recompute_streak,
+    summarize_performance,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -69,8 +76,24 @@ router = APIRouter(
 )
 
 
+def _to_performance_out(perf: PerformanceSummary | None) -> PerformanceOut | None:
+    if perf is None:
+        return None
+    return PerformanceOut(
+        since=perf.since,
+        until=perf.until,
+        days=perf.days,
+        cost=perf.cost,
+        conversions=perf.conversions,
+        conv_amount=perf.conv_amount,
+        roas=perf.roas,
+    )
+
+
 def _to_watch_out(
-    watch: KeywordWatch, latest: KeywordRankSnapshot | None
+    watch: KeywordWatch,
+    latest: KeywordRankSnapshot | None,
+    performance: PerformanceSummary | None = None,
 ) -> WatchOut:
     return WatchOut(
         id=watch.id,
@@ -95,6 +118,15 @@ def _to_watch_out(
             error_message(watch.last_error_code) if watch.last_error_code else None
         ),
         latest=SnapshotOut.model_validate(latest) if latest else None,
+        performance=_to_performance_out(performance),
+    )
+
+
+def _watch_out_single(repo: KeywordWatchRepository, watch: KeywordWatch) -> WatchOut:
+    """감시 1건 응답 — 최신 스냅샷과 최근 성과를 같은 이력 한 번으로 만든다."""
+    recent = repo.recent_desc(watch.id, PERF_WINDOW_DAYS)
+    return _to_watch_out(
+        watch, recent[0] if recent else None, summarize_performance(recent)
     )
 
 
@@ -207,9 +239,17 @@ def list_watches(
 ) -> WatchListResponse:
     repo = KeywordWatchRepository(db, ctx.company_id)
     watches = repo.list_all()
-    latest = repo.latest_snapshots([w.id for w in watches])
+    ids = [w.id for w in watches]
+    latest = repo.latest_snapshots(ids)
+    # 성과 요약은 감시 수와 무관하게 쿼리 한 번 — 감시마다 조회하면 목록이 N+1 이 된다.
+    recent = repo.recent_desc_bulk(ids, PERF_WINDOW_DAYS)
     return WatchListResponse(
-        items=[_to_watch_out(w, latest.get(w.id)) for w in watches],
+        items=[
+            _to_watch_out(
+                w, latest.get(w.id), summarize_performance(recent.get(w.id, []))
+            )
+            for w in watches
+        ],
         total=len(watches),
     )
 
@@ -236,7 +276,7 @@ def update_watch(
         recompute_streak(db, watch)
 
     db.commit()
-    return _to_watch_out(watch, repo.latest_snapshots([watch.id]).get(watch.id))
+    return _watch_out_single(repo, watch)
 
 
 @router.delete("/watches/{watch_id}", response_model=WatchDeleteResponse)
@@ -272,9 +312,8 @@ def watch_history(
         raise HTTPException(status_code=404, detail="감시 키워드를 찾을 수 없습니다.")
 
     items = repo.history(watch_id, limit=max(1, min(limit, 365)))
-    latest = items[-1] if items else None
     return WatchHistoryResponse(
-        watch=_to_watch_out(watch, latest),
+        watch=_watch_out_single(repo, watch),
         items=[SnapshotOut.model_validate(s) for s in items],
     )
 

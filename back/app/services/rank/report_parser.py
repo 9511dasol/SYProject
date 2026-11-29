@@ -27,6 +27,11 @@ _RANK_LABELS = {"평균노출순위", "평균순위"}
 _IMP_LABELS = {"노출수", "노출"}
 _CLICK_LABELS = {"클릭수", "클릭"}
 _DEVICE_LABELS = {"pc/모바일매체", "pc/모바일", "디바이스", "매체", "기기"}
+# 성과 지표 — 있으면 함께 쌓고, 없어도 순위 적재는 그대로 된다(선택 컬럼).
+# "총비용(VAT포함,원)" 같은 괄호 주석은 _normalize_label 이 떼어낸다.
+_COST_LABELS = {"총비용", "비용", "광고비", "총광고비"}
+_CONV_LABELS = {"전환수", "총전환수"}
+_CONV_AMOUNT_LABELS = {"전환매출액", "총전환매출액", "전환매출"}
 
 # 합계 행은 키워드 칸에 이런 값이 온다 — 키워드로 적재하면 안 된다.
 # 파일 중간에 반복된 헤더 행은 여기서 거르지 않는다(_is_repeated_header 참고).
@@ -85,6 +90,15 @@ def _to_int(v) -> int:
         return 0
 
 
+def _to_float(v) -> float:
+    """전환수처럼 소수가 올 수 있는 값. 숫자가 아니거나 유한하지 않으면 0."""
+    try:
+        f = float(str(v).replace(",", ""))
+    except (TypeError, ValueError):
+        return 0.0
+    return f if math.isfinite(f) else 0.0
+
+
 def _to_rank(v) -> float | None:
     """평균노출순위 → float. 비었거나 0 이하면 '노출 없음'으로 본다(순위는 1부터).
 
@@ -141,6 +155,12 @@ def _find_columns(df: pd.DataFrame) -> tuple[int, dict[str, int]]:
                 cols["clicks"] = col_idx
             elif label in _DEVICE_LABELS and "device" not in cols:
                 cols["device"] = col_idx
+            elif label in _COST_LABELS and "cost" not in cols:
+                cols["cost"] = col_idx
+            elif label in _CONV_LABELS and "conversions" not in cols:
+                cols["conversions"] = col_idx
+            elif label in _CONV_AMOUNT_LABELS and "conv_amount" not in cols:
+                cols["conv_amount"] = col_idx
         if "keyword" in cols and "rank" in cols:
             return row_idx, cols
     raise RankReportParseError(
@@ -171,6 +191,9 @@ def parse_rank_report(
     보고서가 캠페인·그룹별로 쪼개져 있으면 같은 키워드가 여러 줄 올 수 있다.
     노출·클릭은 더하고, 순위는 노출수 가중 평균으로 합친다 — 노출 10회짜리 행과
     10,000회짜리 행의 순위를 같은 무게로 평균 내면 실제와 동떨어진다.
+
+    광고비·전환수·전환매출액 컬럼은 **있으면** 함께 합산한다. 컬럼이 없는 보고서는
+    해당 값이 None 으로 남는다 — "0원"이 아니라 "이 보고서로는 알 수 없음"이다.
     """
     df = _read_dataframe(content, filename)
     header_row, cols = _find_columns(df)
@@ -180,6 +203,8 @@ def parse_rank_report(
     # 화면의 "감시 미등록 키워드" 목록이 보고서에 없는 문자열을 보여 준다.
     # (keyword, device) -> [imp 합, clk 합, rank*imp 가중합, rank 있는 행의 imp 합, 단순 rank 합, rank 행 수]
     merged: dict[tuple[str, str], list[float]] = {}
+    # (keyword, device) -> [광고비 합, 전환수 합, 전환매출액 합]
+    perf: dict[tuple[str, str], list[float]] = {}
     originals: dict[str, str] = {}
 
     for _, row in df.iloc[header_row + 1 :].iterrows():
@@ -207,6 +232,14 @@ def parse_rank_report(
             acc[4] += rank
             acc[5] += 1
 
+        p = perf.setdefault((keyword, device), [0.0, 0.0, 0.0])
+        if "cost" in cols:
+            p[0] += _to_float(row.iloc[cols["cost"]])
+        if "conversions" in cols:
+            p[1] += _to_float(row.iloc[cols["conversions"]])
+        if "conv_amount" in cols:
+            p[2] += _to_float(row.iloc[cols["conv_amount"]])
+
     observations: list[RankObservation] = []
     for (keyword, device), (imp, clk, w_sum, w_imp, r_sum, r_cnt) in merged.items():
         if w_imp > 0:
@@ -215,6 +248,7 @@ def parse_rank_report(
             avg_rank = r_sum / r_cnt
         else:
             avg_rank = None
+        cost, conversions, conv_amount = perf[(keyword, device)]
         observations.append(
             RankObservation(
                 keyword=originals.get(keyword, keyword),
@@ -223,6 +257,9 @@ def parse_rank_report(
                 avg_rank=avg_rank,
                 impressions=int(imp),
                 clicks=int(clk),
+                cost=int(round(cost)) if "cost" in cols else None,
+                conversions=conversions if "conversions" in cols else None,
+                conv_amount=int(round(conv_amount)) if "conv_amount" in cols else None,
             )
         )
 

@@ -71,10 +71,26 @@ class SnapshotOut(BaseModel):
     avg_rank: float | None
     impressions: int
     clicks: int
+    # 성과 지표 — None 은 "출처가 주지 않음"(0 과 다르다).
+    cost: int | None = None
+    conversions: float | None = None
+    conv_amount: int | None = None
     source: SnapshotSource
     collected_at: datetime | None = None
 
     model_config = {"from_attributes": True}
+
+
+class PerformanceOut(BaseModel):
+    """최근 7일 성과 합계 — 순위가 떨어진 키워드가 얼마짜리인지."""
+
+    since: date
+    until: date
+    days: int  # 성과 값이 있던 기록 수
+    cost: int | None
+    conversions: float | None
+    conv_amount: int | None
+    roas: float | None  # 광고비 대비 매출(%)
 
 
 class WatchOut(BaseModel):
@@ -101,6 +117,8 @@ class WatchOut(BaseModel):
     last_error_code: str | None = None
     last_error_message: str | None = None
     latest: SnapshotOut | None = None
+    # 성과 데이터가 한 번도 쌓이지 않았으면 None (비용·전환 컬럼 없는 보고서만 올린 경우).
+    performance: PerformanceOut | None = None
 
 
 class WatchListResponse(BaseModel):

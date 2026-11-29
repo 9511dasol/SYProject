@@ -11,6 +11,7 @@
 from datetime import date, datetime
 
 from sqlalchemy import (
+    BigInteger,
     DateTime,
     ForeignKey,
     Index,
@@ -136,6 +137,12 @@ class KeywordRankSnapshot(Base):
     avg_rank: Mapped[float | None] = mapped_column(nullable=True)
     impressions: Mapped[int] = mapped_column(default=0)
     clicks: Mapped[int] = mapped_column(default=0)
+    # ── 성과 지표 — 순위가 떨어진 키워드가 "얼마짜리"인지 알기 위함 ──────────────
+    # None = 출처가 이 값을 주지 않았다(비용·전환 컬럼이 없는 보고서 등).
+    # 0 으로 두면 "매출 0원"이라는 사실처럼 읽혀 버린다 — avg_rank 와 같은 이유다.
+    cost: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # 광고비(원)
+    conversions: Mapped[float | None] = mapped_column(nullable=True)  # 전환수
+    conv_amount: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # 전환매출액(원)
     source: Mapped[str] = mapped_column(String(10), default="upload")  # "upload" | "api"
     collected_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()

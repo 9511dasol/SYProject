@@ -8,7 +8,14 @@ import { Input, Select, Textarea } from '@/components/ui/Field';
 import Modal from '@/components/ui/Modal';
 import { useToast } from '@/components/providers/ToastProvider';
 import { useFileDrop } from '@/hooks/useFileDrop';
-import { formatCount, formatDate, formatDateTime, formatWon } from '@/lib/format';
+import {
+  formatCount,
+  formatDate,
+  formatDateTime,
+  formatDecimal,
+  formatNumber,
+  formatWon,
+} from '@/lib/format';
 import { queryKeys } from '@/lib/queryKeys';
 import { cx } from '@/lib/cx';
 import {
@@ -443,12 +450,17 @@ export default function RankMonitorClient() {
   }, [watches]);
 
   // 서버가 준 순서는 등록순이라 하락이 아래에 묻힌다. 손봐야 할 것부터 올리고,
-  // 같은 상태면 연속 이탈이 긴 쪽을 먼저 보여준다.
+  // 같은 상태면 **최근 매출이 큰 키워드**를 먼저 보여준다 — 하락이 여럿일 때 무엇부터
+  // 손볼지는 "얼마짜리 키워드인가"가 정한다. 매출도 같으면(또는 성과 데이터가 없으면)
+  // 연속 이탈이 긴 쪽이 먼저다.
   const visibleWatches = useMemo(() => {
     if (!watches) return null;
+    const revenue = (w: RankWatch) => w.performance?.conv_amount ?? -1;
     const sorted = [...watches].sort((a, b) => {
       const byState = WATCH_STATE_META[watchState(a)].order - WATCH_STATE_META[watchState(b)].order;
-      return byState !== 0 ? byState : b.breach_streak - a.breach_streak;
+      if (byState !== 0) return byState;
+      const byRevenue = revenue(b) - revenue(a);
+      return byRevenue !== 0 ? byRevenue : b.breach_streak - a.breach_streak;
     });
     return stateFilter === null ? sorted : sorted.filter((w) => watchState(w) === stateFilter);
   }, [watches, stateFilter]);
@@ -730,6 +742,24 @@ export default function RankMonitorClient() {
         ) : (
           <span className="text-fg-subtle">-</span>
         ),
+    },
+    {
+      header: '최근 7일 매출',
+      className: 'whitespace-nowrap tabular-nums',
+      hideOnMobile: true,
+      cell: (w) => {
+        const perf = w.performance;
+        // 성과가 한 번도 안 쌓인 것과 매출 0원은 다르다 — 앞의 것만 '-' 로 적는다.
+        if (!perf || perf.conv_amount === null) return <span className="text-fg-subtle">-</span>;
+        return (
+          <>
+            <span className="font-semibold text-fg">{formatWon(perf.conv_amount)}</span>
+            {perf.roas !== null && (
+              <span className="ml-1.5 text-xs text-fg-subtle">ROAS {formatNumber(perf.roas)}%</span>
+            )}
+          </>
+        );
+      },
     },
     {
       header: '목표',
@@ -1142,6 +1172,34 @@ export default function RankMonitorClient() {
                   <StatusBadge watch={detailWatch} />
                 </div>
               </>
+            )}
+
+            {/* 최근 성과 — "이 키워드가 얼마짜리인가" */}
+            {detailWatch.performance && (
+              <div className="border-t border-border-soft pt-4">
+                <h3 className="text-sm font-medium text-fg-muted mb-2">최근 7일 성과</h3>
+                <dl className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+                  <InsightCell label="전환매출" value={formatWon(detailWatch.performance.conv_amount)} />
+                  <InsightCell label="광고비" value={formatWon(detailWatch.performance.cost)} />
+                  <InsightCell
+                    label="전환수"
+                    value={formatDecimal(detailWatch.performance.conversions)}
+                  />
+                  <InsightCell
+                    label="ROAS"
+                    value={
+                      detailWatch.performance.roas === null
+                        ? '-'
+                        : `${formatNumber(detailWatch.performance.roas)}%`
+                    }
+                  />
+                </dl>
+                <p className="mt-1.5 text-[11px] text-fg-subtle leading-relaxed">
+                  {formatDate(detailWatch.performance.since)} ~ {formatDate(detailWatch.performance.until)}
+                  {' '}중 성과가 기록된 {detailWatch.performance.days}일의 합계입니다. 보고서에
+                  총비용·전환수·전환매출액 컬럼이 있어야 쌓입니다.
+                </p>
+              </div>
             )}
 
             {/* 경쟁 지표 — "이 키워드가 얼마나 치열한가" */}

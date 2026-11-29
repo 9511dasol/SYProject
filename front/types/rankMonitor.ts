@@ -18,6 +18,7 @@ export type WatchStatus = S['WatchOut']['status'];
 
 export type RankSnapshot = S['SnapshotOut'];
 export type RankWatch = S['WatchOut'];
+export type WatchPerformance = S['PerformanceOut'];
 export type RankWatchListResponse = S['WatchListResponse'];
 
 export type WatchCreateItem = S['WatchCreateItem'];

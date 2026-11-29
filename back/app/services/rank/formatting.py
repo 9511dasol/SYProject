@@ -13,6 +13,11 @@ def device_label(device: str) -> str:
     return _DEVICE_LABELS.get(device, device)
 
 
+def won_label(amount: int | None) -> str:
+    """None 은 '-' — 성과 데이터가 없는 것을 0원으로 적지 않는다."""
+    return "-" if amount is None else f"{amount:,}원"
+
+
 def rank_label(rank: float | None) -> str:
     """None 은 '노출 없음' — 0 으로 적으면 1위보다 좋은 순위처럼 읽힌다."""
     if rank is None:

@@ -31,6 +31,8 @@ _M0011 = "20261122_0000_0011_rank_api_collect.py"
 _M0012 = "20261125_0000_0012_companies_roles.py"
 _M0013 = "20261125_0100_0013_tenant_columns.py"
 _M0014 = "20261125_0200_0014_audit_budget.py"
+# 순위 × 매출 연동 — 스냅샷에 성과 지표(광고비·전환수·전환매출액)를 더한다.
+_M0019 = "20261128_0002_0019_snapshot_performance.py"
 
 
 def _load(filename: str):
@@ -74,7 +76,7 @@ def _model_columns(model) -> set[str]:
 
 
 def test_migrations_create_schema_matching_models(engine):
-    _run_upgrades(engine, _M0009, _M0010, _M0011, _M0012, _M0013, _M0014)
+    _run_upgrades(engine, _M0009, _M0010, _M0011, _M0012, _M0013, _M0014, _M0019)
 
     for model, table in (
         (KeywordWatch, "keyword_watch"),
@@ -105,8 +107,8 @@ def test_upgrades_are_idempotent(engine):
     KeywordRankSnapshot.__table__.create(engine)
     RankAlertLog.__table__.create(engine)
 
-    _run_upgrades(engine, _M0009, _M0010, _M0011, _M0012, _M0013, _M0014)   # 전부 건너뛰어야 한다
-    _run_upgrades(engine, _M0009, _M0010, _M0011, _M0012, _M0013, _M0014)   # 두 번 돌려도 마찬가지
+    _run_upgrades(engine, _M0009, _M0010, _M0011, _M0012, _M0013, _M0014, _M0019)   # 전부 건너뛰어야 한다
+    _run_upgrades(engine, _M0009, _M0010, _M0011, _M0012, _M0013, _M0014, _M0019)   # 두 번 돌려도 마찬가지
 
     assert _columns(engine, "keyword_watch") == _model_columns(KeywordWatch)
 

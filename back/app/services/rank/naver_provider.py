@@ -27,7 +27,8 @@ from app.services.rank.report_parser import normalize_keyword
 
 logger = logging.getLogger(__name__)
 
-_STATS_FIELDS = ["impCnt", "clkCnt", "avgRnk"]
+# salesAmt=광고비, ccnt=전환수, convAmt=전환매출액 — 순위와 같은 날짜로 함께 받는다.
+_STATS_FIELDS = ["impCnt", "clkCnt", "avgRnk", "salesAmt", "ccnt", "convAmt"]
 _DEVICE_BY_LABEL = {"PC": "pc", "모바일": "mobile", "MOBILE": "mobile"}
 
 
@@ -51,6 +52,26 @@ def _as_int(value) -> int:
         return int(value)
     except (TypeError, ValueError):
         return 0
+
+
+def _as_float(value) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _entry(device: str, src: dict) -> dict:
+    """통계 한 줄(합산 행 또는 디바이스 분리 행) → 내부 표현."""
+    return {
+        "device": device,
+        "avg_rank": _as_rank(src.get("avgRnk")),
+        "impressions": _as_int(src.get("impCnt")),
+        "clicks": _as_int(src.get("clkCnt")),
+        "cost": _as_float(src.get("salesAmt")),
+        "conversions": _as_float(src.get("ccnt")),
+        "conv_amount": _as_float(src.get("convAmt")),
+    }
 
 
 class NaverRankProvider:
@@ -104,7 +125,7 @@ class NaverRankProvider:
     def fetch_for_ids(
         self, keyword_ids: list[str], target_date: date
     ) -> dict[str, list[dict]]:
-        """{키워드 ID: [{device, avg_rank, impressions, clicks}…]}.
+        """{키워드 ID: [{device, avg_rank, impressions, clicks, cost, conversions, conv_amount}…]}.
 
         디바이스 분리가 가능한 기간이면 PC·모바일을 나눠 받고, 아니면 합산만 받는다.
 
@@ -149,19 +170,9 @@ class NaverRankProvider:
                 breakdowns = row.get("breakdowns") if use_breakdown else None
                 if breakdowns:
                     for part in breakdowns:
-                        entries.append({
-                            "device": _device_of(part.get("name")),
-                            "avg_rank": _as_rank(part.get("avgRnk")),
-                            "impressions": _as_int(part.get("impCnt")),
-                            "clicks": _as_int(part.get("clkCnt")),
-                        })
+                        entries.append(_entry(_device_of(part.get("name")), part))
                 else:
-                    entries.append({
-                        "device": "all",
-                        "avg_rank": _as_rank(row.get("avgRnk")),
-                        "impressions": _as_int(row.get("impCnt")),
-                        "clicks": _as_int(row.get("clkCnt")),
-                    })
+                    entries.append(_entry("all", row))
         return result
 
     def observations_for(
@@ -185,13 +196,17 @@ class NaverRankProvider:
 
         observations: list[RankObservation] = []
         for keyword, ids in keyword_to_ids.items():
-            # device -> [노출합, 클릭합, rank*imp 가중합, rank 있는 행의 imp 합]
+            # device -> [노출합, 클릭합, rank*imp 가중합, rank 있는 행의 imp 합,
+            #            광고비 합, 전환수 합, 전환매출액 합]
             merged: dict[str, list[float]] = {}
             for keyword_id in ids:
                 for entry in by_id.get(keyword_id, []):
-                    acc = merged.setdefault(entry["device"], [0, 0, 0.0, 0])
+                    acc = merged.setdefault(entry["device"], [0, 0, 0.0, 0, 0.0, 0.0, 0.0])
                     acc[0] += entry["impressions"]
                     acc[1] += entry["clicks"]
+                    acc[4] += entry["cost"]
+                    acc[5] += entry["conversions"]
+                    acc[6] += entry["conv_amount"]
                     if entry["avg_rank"] is not None:
                         acc[2] += entry["avg_rank"] * entry["impressions"]
                         acc[3] += entry["impressions"]
@@ -205,11 +220,15 @@ class NaverRankProvider:
                         avg_rank=None,
                         impressions=0,
                         clicks=0,
+                        # 콕 집어 물었는데 답이 없었다 = 그날 성과도 0 으로 확정이다.
+                        cost=0,
+                        conversions=0.0,
+                        conv_amount=0,
                     )
                 )
                 continue
 
-            for device, (imp, clk, weighted, weight) in merged.items():
+            for device, (imp, clk, weighted, weight, cost, conv, amount) in merged.items():
                 observations.append(
                     RankObservation(
                         keyword=keyword,
@@ -218,6 +237,9 @@ class NaverRankProvider:
                         avg_rank=(weighted / weight) if weight > 0 else None,
                         impressions=int(imp),
                         clicks=int(clk),
+                        cost=int(round(cost)),
+                        conversions=conv,
+                        conv_amount=int(round(amount)),
                     )
                 )
         return observations

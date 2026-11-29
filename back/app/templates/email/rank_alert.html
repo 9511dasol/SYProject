@@ -43,7 +43,7 @@
 
   {% if drops %}
   <div class="section">
-    <h2>순위 하락</h2>
+    <h2>순위 하락{% if show_revenue %} · 매출 큰 순{% endif %}</h2>
     <table>
       <thead>
         <tr>
@@ -52,6 +52,9 @@
           <th style="text-align:right">현재</th>
           <th style="text-align:right">목표</th>
           <th style="text-align:right">연속 이탈</th>
+          {% if show_revenue %}
+          <th style="text-align:right">최근 7일 매출</th>
+          {% endif %}
         </tr>
       </thead>
       <tbody>
@@ -65,6 +68,9 @@
           <td class="num down">{{ rank_label(item.curr_rank) }}</td>
           <td class="num muted">{{ rank_label(item.watch.target_rank) }}</td>
           <td class="num">{{ item.watch.breach_streak }}회</td>
+          {% if show_revenue %}
+          <td class="num">{{ won_label(item.recent_conv_amount) }}</td>
+          {% endif %}
         </tr>
         {% endfor %}
       </tbody>

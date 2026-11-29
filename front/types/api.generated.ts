@@ -2921,6 +2921,32 @@ export interface components {
             /** New Password */
             new_password: string;
         };
+        /**
+         * PerformanceOut
+         * @description 최근 7일 성과 합계 — 순위가 떨어진 키워드가 얼마짜리인지.
+         */
+        PerformanceOut: {
+            /** Conv Amount */
+            conv_amount: number | null;
+            /** Conversions */
+            conversions: number | null;
+            /** Cost */
+            cost: number | null;
+            /** Days */
+            days: number;
+            /** Roas */
+            roas: number | null;
+            /**
+             * Since
+             * Format: date
+             */
+            since: string;
+            /**
+             * Until
+             * Format: date
+             */
+            until: string;
+        };
         /** PeriodDeleteResponse */
         PeriodDeleteResponse: {
             /** Deleted Excel */
@@ -3330,6 +3356,12 @@ export interface components {
             clicks: number;
             /** Collected At */
             collected_at?: string | null;
+            /** Conv Amount */
+            conv_amount?: number | null;
+            /** Conversions */
+            conversions?: number | null;
+            /** Cost */
+            cost?: number | null;
             /** Impressions */
             impressions: number;
             /**
@@ -3705,6 +3737,7 @@ export interface components {
             nv_linked: boolean;
             /** Nv Synced At */
             nv_synced_at?: string | null;
+            performance?: components["schemas"]["PerformanceOut"] | null;
             /**
              * Status
              * @enum {string}

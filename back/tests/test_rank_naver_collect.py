@@ -30,7 +30,9 @@ from app.services.rank.naver_client import (
 )
 from app.services.rank.naver_provider import NaverRankProvider
 
-TARGET = date(2026, 11, 21)
+# 고정 날짜로 두면 디바이스 분리 허용 창(최근 N일)을 벗어나는 순간부터 테스트가
+# 달력에 따라 깨진다 — 수집 기본값과 같은 "전일"로 둔다.
+TARGET = date.today() - timedelta(days=1)
 
 
 @pytest.fixture
