@@ -842,18 +842,11 @@ export interface paths {
         put?: never;
         /**
          * Edit Endpoint
-         * @description 같은 지시로 시안 `count` 장을 만들어 돌려준다 (기본 4장, 상한 6장).
+         * @description 같은 지시로 시안 `count` 장을 만들어 돌려준다 (상한 6장).
          *
-         *     응답이 단일 바이너리에서 JSON(base64) 로 바뀐 이유는 단순하다 — 한 번에 여러
+         *     응답이 단일 바이너리가 아니라 JSON(base64) 인 이유는 단순하다 — 한 번에 여러
          *     장을 담아야 한다. 전송량이 늘어나는 단점은 배경 시안도 같이 안고 있고, 백로그의
          *     "base64 → 바이너리 전송" 항목에서 두 경로를 함께 고치는 쪽이 맞다.
-         *
-         *     **`count` 를 보내지 않으면 옛 응답(이미지 1장 바이너리)으로 답한다.** 프런트와
-         *     백엔드는 따로 배포되고, 이미 열려 있는 탭은 옛 JS 를 그대로 쥐고 있다. 그 구간에
-         *     JSON 을 돌려주면 옛 클라이언트가 `res.blob()` 로 받아 **JSON 을 이미지라고 믿는
-         *     깨진 버전**을 만든다 — 오류도 안 난다. 2026-11-26에 겪은 "DB 먼저, 코드 나중"
-         *     배포 공백과 같은 종류라, 이번에는 서버가 양쪽을 다 받는다.
-         *     프런트 배포가 끝나 옛 클라이언트가 사라지면 이 분기를 지운다.
          */
         post: operations["edit_endpoint_api_image_filter_edit_post"];
         delete?: never;
@@ -2045,9 +2038,9 @@ export interface components {
         Body_edit_endpoint_api_image_filter_edit_post: {
             /**
              * Count
-             * @description 생성할 시안 수 (1~6). 한 장이 이미지 생성 1회다. 생략하면 구버전 클라이언트로 보고 이미지 1장을 바이너리로 돌려준다
+             * @description 생성할 시안 수 (1~6). 한 장이 이미지 생성 1회다.
              */
-            count?: number | null;
+            count: number;
             /**
              * File
              * @description 편집할 이미지

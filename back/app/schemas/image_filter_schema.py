@@ -24,9 +24,8 @@ class EditInput:
     width:         int | None
     height:        int | None
     output_format: str
-    #: None = count 를 보내지 않은 구버전 클라이언트. 라우터가 옛 응답 형태로 답한다.
-    count:         int | None
-    #: 대화(스레드) id — 화면이 작업 시작 때 만든 값. 보내지 않으면 None (구버전 클라이언트).
+    count:         int
+    #: 대화(스레드) id — 화면이 작업 시작 때 만든 값. 보내지 않으면 None.
     thread_id:     str | None = None
 
 
@@ -44,14 +43,16 @@ async def get_edit_input(
     format:  str          = Form("jpeg", description="출력 포맷: jpeg | png | webp"),
     # 상한을 서버에서도 막는 이유 — 화면에서만 막으면 요청을 직접 만들어 보내는
     # 경로로 이미지 생성 호출(=과금)을 무한정 늘릴 수 있다. 배경 시안 쪽과 같은 판단.
-    count:   int | None   = Form(
-        None,
+    #
+    # 필수값이다. 예전에는 생략하면 옛 응답(이미지 1장 바이너리)으로 답하는 배포 과도기
+    # 분기가 있었는데, 그 분기를 지우면서 "생략 = JSON" 으로 두지 않고 거절하게 했다.
+    # 혹시 남은 옛 탭이 JSON 을 이미지로 믿는 깨진 결과를 조용히 만드는 대신, 오류를
+    # 보고 새로고침하게 하기 위해서다.
+    count:   int          = Form(
+        ...,
         ge=1,
         le=MAX_EDIT_VARIANTS,
-        description=(
-            f"생성할 시안 수 (1~{MAX_EDIT_VARIANTS}). 한 장이 이미지 생성 1회다. "
-            "생략하면 구버전 클라이언트로 보고 이미지 1장을 바이너리로 돌려준다"
-        ),
+        description=f"생성할 시안 수 (1~{MAX_EDIT_VARIANTS}). 한 장이 이미지 생성 1회다.",
     ),
     # 묶음 표시에만 쓰는 값이라 형식만 좁게 받는다(영숫자·하이픈). 조회는 언제나
     # 기업+본인 범위 안에서만 일어나므로, 남의 id 를 보내도 남의 대화에 섞이지 않는다.

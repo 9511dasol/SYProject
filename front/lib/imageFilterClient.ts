@@ -7,7 +7,6 @@ import type {
   ImageElement,
 } from '@/types/imageFilter';
 import { authFetch, NO_TIMEOUT } from '@/lib/api/authFetch';
-import { filenameFromDisposition } from '@/lib/api/download';
 import { throwResponseError } from '@/lib/api/responseError';
 import { compressImageIfNeeded, downscaleForAnalysis } from './imageResizeClient';
 
@@ -168,26 +167,6 @@ export async function editAndResize(
   if (!res.ok) await throwResponseError(res);
 
   // 4. 성공
-  //
-  // 아직 다건을 모르는 옛 백엔드가 이미지 1장을 바이너리로 돌려줄 수 있다. 프런트와
-  // 백엔드는 따로 배포되므로 "새 프런트 + 옛 백엔드" 구간이 반드시 생기는데, 그때
-  // 무조건 json() 을 부르면 편집이 통째로 실패한다. 응답 형태를 보고 받아 준다 —
-  // 백엔드 배포가 끝나면 이 분기를 지운다.
-  if (!res.headers.get('content-type')?.includes('application/json')) {
-    const blob = await res.blob();
-    const buffer = await blob.arrayBuffer();
-    const binary = Array.from(new Uint8Array(buffer), (b) => String.fromCharCode(b)).join('');
-    return {
-      provider: res.headers.get('X-AI-Provider') ?? '',
-      failed: 0,
-      variants: [{
-        image_base64: btoa(binary),
-        mime: blob.type || 'image/png',
-        filename: filenameFromDisposition(res, `edited_${file.name}`),
-      }],
-    };
-  }
-
   const data = (await res.json()) as {
     variants: EditVariant[];
     failed?: number;

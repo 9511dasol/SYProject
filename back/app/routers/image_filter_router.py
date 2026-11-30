@@ -1,15 +1,12 @@
 """AI 이미지 편집 라우터 — 얇은 HTTP 레이어."""
 
 import base64
-import io
 import logging
-from urllib.parse import quote
-
 import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from app.core.ai_budget import require_ai_budget
@@ -254,9 +251,6 @@ async def backgrounds_endpoint(
     return suggestion
 
 
-# response_model 을 명시하는 이유 — 반환 타입이 유니온(JSON | 바이너리)이라
-# FastAPI 가 애너테이션만으로는 응답 모델을 만들지 못한다. 명시해 두면 OpenAPI 에
-# EditResult 스키마가 그대로 남아 프런트 타입 생성이 끊기지 않는다.
 @router.post("/edit", response_model=EditResult, dependencies=[_AI_BUDGET])
 @limiter.limit(settings.RATE_LIMIT_AI)
 async def edit_endpoint(
@@ -264,22 +258,13 @@ async def edit_endpoint(
     inp: EditInput = Depends(get_edit_input),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-):
-    """같은 지시로 시안 `count` 장을 만들어 돌려준다 (기본 4장, 상한 6장).
+) -> EditResult:
+    """같은 지시로 시안 `count` 장을 만들어 돌려준다 (상한 6장).
 
-    응답이 단일 바이너리에서 JSON(base64) 로 바뀐 이유는 단순하다 — 한 번에 여러
+    응답이 단일 바이너리가 아니라 JSON(base64) 인 이유는 단순하다 — 한 번에 여러
     장을 담아야 한다. 전송량이 늘어나는 단점은 배경 시안도 같이 안고 있고, 백로그의
     "base64 → 바이너리 전송" 항목에서 두 경로를 함께 고치는 쪽이 맞다.
-
-    **`count` 를 보내지 않으면 옛 응답(이미지 1장 바이너리)으로 답한다.** 프런트와
-    백엔드는 따로 배포되고, 이미 열려 있는 탭은 옛 JS 를 그대로 쥐고 있다. 그 구간에
-    JSON 을 돌려주면 옛 클라이언트가 `res.blob()` 로 받아 **JSON 을 이미지라고 믿는
-    깨진 버전**을 만든다 — 오류도 안 난다. 2026-11-26에 겪은 "DB 먼저, 코드 나중"
-    배포 공백과 같은 종류라, 이번에는 서버가 양쪽을 다 받는다.
-    프런트 배포가 끝나 옛 클라이언트가 사라지면 이 분기를 지운다.
     """
-    legacy_single = inp.count is None
-
     try:
         # Gemini 이미지 생성(수십 초) + PIL 리사이즈가 모두 동기라, 이벤트 루프에서
         # 직접 호출하면 그동안 서버 전체가 멈춘다. edit_variants 가 장수만큼
@@ -291,7 +276,7 @@ async def edit_endpoint(
             target_width=inp.width,
             target_height=inp.height,
             output_format=inp.output_format,
-            count=1 if legacy_single else inp.count,
+            count=inp.count,
         )
 
     except ImageEditError as exc:
@@ -317,25 +302,8 @@ async def edit_endpoint(
         user=current_user,
         tool="image_filter",
         label=inp.filename,
-        prompt=(
-            inp.prompt
-            if legacy_single
-            else f"[시안 {len(result.variants)}/{inp.count}장] {inp.prompt}"
-        ),
+        prompt=f"[시안 {len(result.variants)}/{inp.count}장] {inp.prompt}",
         usage=usage,
     )
-
-    if legacy_single:
-        # 옛 클라이언트가 기대하는 그대로 — 이미지 1장 + 파일명 헤더 + 제공사 헤더
-        only = result.variants[0]
-        encoded_name = quote(only.filename, safe="")
-        return StreamingResponse(
-            io.BytesIO(base64.b64decode(only.image_base64)),
-            media_type=only.mime,
-            headers={
-                "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_name}",
-                "X-AI-Provider":       result.provider,
-            },
-        )
 
     return result

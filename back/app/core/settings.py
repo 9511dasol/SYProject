@@ -70,7 +70,9 @@ class Settings(BaseSettings):
     # 이미지 모델 전용 키 — 게이트웨이가 모델별로 키를 끊어 발급하면 둘로 나뉜다.
     # 비우면 GEMINI_API_KEY 하나로 텍스트·이미지 모두 호출한다.
     GEMINI_IMAGE_API_KEY: str = ""
-    GEMINI_MODEL: str = "gemini-2.5-flash"
+    # 운영·로컬이 실제로 쓰는 값과 맞춘다. 사내 라우터(monogpt)에는 gemini-2.5-flash 가
+    # 없어서, 예전 기본값은 env 에서 빠지는 순간 기동은 되고 호출만 실패하는 값이었다.
+    GEMINI_MODEL: str = "gemini-3.5-flash"
     GEMINI_IMAGE_MODEL: str = "gemini-2.5-flash-image"
     # 게이트웨이(사내 라우터 등)를 거칠 때만 지정 — 비우면 공급자 기본 엔드포인트.
     GEMINI_BASE_URL: str = ""

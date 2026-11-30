@@ -1,11 +1,10 @@
-"""/edit 응답 형태 — 신규(JSON 다건)와 구버전(단일 바이너리) 양쪽.
+"""/edit 요청·응답 형태.
 
-프런트(Vercel)와 백엔드(VM)는 따로 배포되고, 이미 열려 있는 탭은 옛 JS 를 그대로
-쥐고 있다. 그 구간에 서버가 JSON 만 돌려주면 옛 클라이언트는 `res.blob()` 로 받아
-**JSON 을 이미지라고 믿는 깨진 버전**을 만든다 — 오류조차 나지 않는다.
-
-그래서 `count` 를 보내지 않으면 옛 응답 그대로 답한다. 프런트 배포가 끝나면 이
-분기와 이 테스트를 함께 지운다.
+응답은 언제나 JSON(시안 N장, base64)이다. 예전에는 프런트·백엔드 배포 시차 동안
+`count` 를 보내지 않는 옛 탭에 이미지 1장을 바이너리로 돌려주는 과도기 분기가
+있었다. 그 분기를 지우면서 `count` 를 필수로 바꿨다 — 생략한 요청에 JSON 을 주면
+옛 클라이언트가 그걸 이미지라고 믿는 깨진 결과를 **오류 없이** 만들기 때문에,
+조용히 받지 말고 거절해서 새로고침하게 한다.
 """
 
 import base64
@@ -88,50 +87,24 @@ def _post(client, data: dict):
     )
 
 
-# ── 구버전 클라이언트 (count 미전송) ─────────────────────────────────────────
+# ── count 는 필수 ────────────────────────────────────────────────────────────
 
-def test_without_count_the_response_is_a_single_binary_image(client):
-    """옛 프런트는 res.blob() 으로 읽는다 — JSON 을 주면 깨진 이미지가 된다."""
-    res = _post(client, {"prompt": "배경을 하얗게"})
-
-    assert res.status_code == 200
-    assert res.headers["content-type"].startswith("image/")
-    assert res.content == _PNG
-
-
-def test_without_count_the_old_headers_are_present(client):
-    res = _post(client, {"prompt": "배경을 하얗게"})
-
-    assert "attachment" in res.headers["content-disposition"]
-    assert res.headers["X-AI-Provider"] == "Gemini (test)"
-
-
-def test_without_count_only_one_image_is_generated(client, monkeypatch):
-    """옛 동작은 1장이다 — 호환 경로가 조용히 4배 과금하면 안 된다."""
-    seen = {}
+def test_without_count_the_request_is_rejected(client, monkeypatch):
+    """생략하면 422 — 이미지 생성(과금)까지 가지 않아야 한다."""
+    called = []
 
     async def spy(**kwargs):
-        seen["count"] = kwargs["count"]
-        return (
-            EditResult(
-                variants=[EditVariant(
-                    image_base64=base64.b64encode(_PNG).decode("ascii"),
-                    mime="image/jpeg",
-                    filename="edited_1.jpg",
-                )],
-                failed=0,
-                provider="Gemini (test)",
-            ),
-            None,
-        )
+        called.append(kwargs)
+        raise AssertionError("count 없이 생성까지 가면 안 된다")
 
     monkeypatch.setattr(image_filter_router, "edit_variants", spy)
-    _post(client, {"prompt": "배경을 하얗게"})
+    res = _post(client, {"prompt": "배경을 하얗게"})
 
-    assert seen["count"] == 1
+    assert res.status_code == 422
+    assert called == []
 
 
-# ── 신규 클라이언트 (count 전송) ─────────────────────────────────────────────
+# ── 응답 형태 ────────────────────────────────────────────────────────────────
 
 def test_with_count_the_response_is_json_with_that_many_variants(client):
     res = _post(client, {"prompt": "배경을 하얗게", "count": "4"})
