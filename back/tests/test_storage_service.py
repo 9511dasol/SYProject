@@ -201,3 +201,40 @@ def test_every_call_sets_a_timeout(captured):
     svc.create_signed_url("a.xlsx")
 
     assert all(kwargs.get("timeout") for _, _, kwargs in calls)
+
+
+# ── Supabase 의 "없음" 응답 (HTTP 400 + 본문 404) ─────────────────────────────
+#
+# Supabase Storage 는 없는 객체를 HTTP 404 가 아니라 400 으로 돌려주고 404 는 본문에만
+# 적는다 (2026-11-30 개발 프로젝트에서 실측). 상태 코드만 보면 "없음"이 오류가 되어,
+# 만료 이미지 정리가 이미 지워진 객체에서 매일 실패하고 이미지 조회가 500 이 됐다.
+
+_SUPABASE_NOT_FOUND = {
+    "statusCode": "404",
+    "error": "not_found",
+    "message": "Object not found",
+    "code": "NoSuchKey",
+}
+
+
+def test_download_returns_none_for_supabase_style_not_found(captured):
+    _, responses = captured
+    responses["get"] = _Resp(400, payload=_SUPABASE_NOT_FOUND)
+    assert svc.download_bytes("gone.png") is None
+
+
+def test_delete_passes_silently_for_supabase_style_not_found(captured):
+    _, responses = captured
+    responses["delete"] = _Resp(400, payload=_SUPABASE_NOT_FOUND)
+    svc.delete_object("gone.png")  # 예외가 나지 않아야 한다
+
+
+def test_other_400_is_still_an_error(captured):
+    """키 오류 같은 진짜 실패까지 '없음'으로 삼키면 안 된다 — 장애가 조용해진다."""
+    _, responses = captured
+    responses["get"] = _Resp(400, payload={"statusCode": "403", "error": "Unauthorized"})
+    with pytest.raises(httpx.HTTPStatusError):
+        svc.download_bytes("x.png")
+    responses["delete"] = _Resp(400, payload={"statusCode": "403", "error": "Unauthorized"})
+    with pytest.raises(httpx.HTTPStatusError):
+        svc.delete_object("x.png")

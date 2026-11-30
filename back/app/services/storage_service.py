@@ -54,6 +54,27 @@ def create_signed_url(path: str, expires_in: int = 259_200) -> str:
     return f"{settings.SUPABASE_URL}/storage/v1{signed_path}"
 
 
+def _is_not_found(resp: httpx.Response) -> bool:
+    """객체가 없다는 응답인지.
+
+    Supabase Storage 는 없는 객체를 HTTP 404 가 아니라 **400** 으로 돌려주고, 404 는
+    본문에만 적는다: {"statusCode":"404","error":"not_found","code":"NoSuchKey"}.
+    상태 코드만 보면 "없음"이 오류로 둔갑해, 만료 정리가 이미 지워진 객체에서 매일
+    실패하고 이미지 조회가 404 대신 500 이 됐다. 다른 400(키 오류 등)은 그대로 오류다.
+    """
+    if resp.status_code == 404:
+        return True
+    if resp.status_code != 400:
+        return False
+    try:
+        body = resp.json()
+    except ValueError:
+        return False
+    return isinstance(body, dict) and (
+        body.get("error") == "not_found" or body.get("code") == "NoSuchKey"
+    )
+
+
 def delete_object(path: str) -> None:
     """object path의 파일을 삭제한다 (없어도 조용히 통과)."""
     resp = httpx.delete(
@@ -61,8 +82,9 @@ def delete_object(path: str) -> None:
         headers={"Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}"},
         timeout=30,
     )
-    if resp.status_code not in (200, 404):
-        resp.raise_for_status()
+    if resp.status_code == 200 or _is_not_found(resp):
+        return
+    resp.raise_for_status()
 
 
 def download_bytes(path: str) -> bytes | None:
@@ -72,7 +94,7 @@ def download_bytes(path: str) -> bytes | None:
         headers={"Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}"},
         timeout=60,
     )
-    if resp.status_code == 404:
+    if _is_not_found(resp):
         return None
     resp.raise_for_status()
     return resp.content
