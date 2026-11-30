@@ -183,3 +183,127 @@ def test_load_excel_keeps_conversion_only_rows(client, weekly_bytes):
     assert cell["노출"] == 0 and cell["클릭"] == 0
     assert cell["구매매출액"] == 511_100
     assert cell["총전환수"] == 7
+
+
+# ── 이벤트 루프를 막지 않는다 ─────────────────────────────────────────────────
+#
+# 엑셀 파싱은 큰 파일에서 수 초~수 분이 걸린다. async 엔드포인트가 이를 이벤트 루프
+# 위에서 돌리면 그동안 다른 고객사 요청과 /healthz 까지 전부 멈춘다(단일 프로세스).
+# 파싱이 실행되는 스레드에 돌고 있는 이벤트 루프가 있으면 루프 위에서 돈 것이다.
+
+import asyncio  # noqa: E402
+
+from fastapi import HTTPException  # noqa: E402
+
+from app.core.tenant import TenantContext, get_tenant_context  # noqa: E402
+
+
+def _on_event_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+        return True
+    except RuntimeError:
+        return False
+
+
+@pytest.fixture
+def loop_spy(monkeypatch):
+    """파서 진입 지점에서 이벤트 루프 위인지 기록한다."""
+    seen: list[bool] = []
+    original = marketing_router.detect_report_format
+
+    def spy_detect(*args, **kwargs):
+        seen.append(_on_event_loop())
+        return original(*args, **kwargs)
+
+    def spy_excel_to_df(*args, **kwargs):
+        seen.append(_on_event_loop())
+        # 저장 경로는 DB 를 쓰므로 파싱 지점에서 멈춘다 — 여기서 알고 싶은 건 스레드뿐이다.
+        raise HTTPException(status_code=422, detail="stop")
+
+    monkeypatch.setattr(marketing_router, "detect_report_format", spy_detect)
+    monkeypatch.setattr(marketing_router, "_excel_to_df", spy_excel_to_df)
+    return seen
+
+
+@pytest.fixture
+def tenant_client(client):
+    client.app.dependency_overrides[get_tenant_context] = lambda: TenantContext(
+        user=User(id=1, email="user@example.com", role="member", company_id=1), company_id=1
+    )
+    return client
+
+
+def test_excel_periods_parses_off_the_event_loop(client, monthly_bytes, loop_spy):
+    res = _upload(client, "/api/marketing/excel-periods", monthly_bytes, "m.xlsx")
+    assert res.status_code == 200, res.text
+    assert loop_spy == [False]
+
+
+def test_load_excel_parses_off_the_event_loop(client, monthly_bytes, loop_spy):
+    res = _upload(client, "/api/marketing/load-excel", monthly_bytes, "m.xlsx")
+    assert res.status_code == 200, res.text
+    assert loop_spy == [False]
+
+
+@pytest.mark.parametrize("path", ["/api/marketing/save-excel-data", "/api/marketing/save-excel-task"])
+def test_save_paths_parse_off_the_event_loop(tenant_client, monthly_bytes, loop_spy, path):
+    res = _upload(tenant_client, path, monthly_bytes, "m.xlsx")
+    assert res.status_code == 422  # 스파이가 파싱 지점에서 멈춘다
+    assert loop_spy == [False]
+
+
+# ── 같은 기업의 덮어쓰기 저장은 한 번에 하나씩 ─────────────────────────────────
+#
+# 저장을 스레드로 옮기면서 "동기 저장이 이벤트 루프를 붙잡아 우연히 직렬화되던" 보장이
+# 사라졌다. 같은 기업의 삭제→저장이 겹치면 한쪽 삭제가 다른 쪽이 넣은 행을 지운다.
+
+import threading  # noqa: E402
+import time  # noqa: E402
+
+import pandas as pd  # noqa: E402
+
+
+def test_replace_saves_for_one_company_do_not_interleave(monkeypatch):
+    events: list[str] = []
+    lock = threading.Lock()
+
+    def record(name):
+        with lock:
+            events.append(name)
+
+    def fake_excel_to_df(content, period, filename):
+        return pd.DataFrame({"report_date": ["2026-05-01"]}), None, {}
+
+    def fake_delete(periods, company_id):
+        record("delete-start")
+        time.sleep(0.05)
+        record("delete-end")
+        return 0, "", []
+
+    class _Repo:
+        def __init__(self, *_):
+            pass
+
+        def save_mapped_dataframe(self, df):
+            record("save-start")
+            time.sleep(0.05)
+            record("save-end")
+            return 1, None, ""
+
+    monkeypatch.setattr(marketing_router, "_excel_to_df", fake_excel_to_df)
+    monkeypatch.setattr(marketing_router, "_periods_in_df", lambda df: [(2026, 5)])
+    monkeypatch.setattr(marketing_router, "_delete_periods", fake_delete)
+    monkeypatch.setattr(marketing_router, "MarketingRepository", _Repo)
+
+    def run():
+        marketing_router._save_excel_sync(b"x", "m.xlsx", None, True, False, 1)
+
+    threads = [threading.Thread(target=run) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    # 한 저장의 delete-start..save-end 가 다른 저장과 섞이지 않아야 한다
+    assert events == ["delete-start", "delete-end", "save-start", "save-end"] * 2

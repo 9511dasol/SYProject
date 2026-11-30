@@ -65,3 +65,49 @@ def test_cron_hours_are_plain_hour_values():
         settings.TRIAL_PURGE_CRON_HOUR,
     ):
         assert int(value) in range(24)
+
+
+# ── 크론 누락 방지 ───────────────────────────────────────────────────────────
+#
+# APScheduler 기본값은 misfire_grace_time=1초라, 정각에 실행 스레드가 잠깐만 밀려도
+# 그 회차를 조용히 건너뛴다(월간 리포트라면 그 달은 발송되지 않는다). 또 기본 실행기는
+# 이미지 생성과 같은 스레드 풀을 써서 요청이 풀을 다 차지하면 크론이 시작하지 못한다.
+
+def test_jobs_tolerate_late_start_and_run_once():
+    from app.main import scheduler
+
+    defaults = scheduler._job_defaults
+    assert defaults["misfire_grace_time"] >= 600
+    assert defaults["coalesce"] is True
+    assert defaults["max_instances"] == 1
+
+
+def test_jobs_run_on_a_dedicated_thread_pool():
+    from apscheduler.executors.pool import ThreadPoolExecutor
+
+    from app.main import scheduler
+
+    assert isinstance(scheduler._executors["default"], ThreadPoolExecutor)
+
+
+def test_monthly_report_month_is_computed_in_local_time(monkeypatch):
+    """'지난달'은 크론 시간대 날짜로 정한다 — 컨테이너(UTC) 날짜가 아니다."""
+    from datetime import date
+
+    import app.main as main
+
+    captured = {}
+
+    class _Orchestrator:
+        def run(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr(main.settings, "REPORT_AUTO_RECIPIENTS", "ops@syproject.kr")
+    monkeypatch.setattr(main, "build_orchestrator", lambda db: _Orchestrator())
+    monkeypatch.setattr(main, "SessionLocal", lambda: type("S", (), {"close": lambda self: None})())
+    monkeypatch.setattr(main, "_local_today", lambda: date(2026, 1, 1))
+
+    main._auto_send_report()
+
+    assert (captured["curr_year"], captured["curr_month"]) == (2025, 12)
+    assert (captured["prev_year"], captured["prev_month"]) == (2025, 11)

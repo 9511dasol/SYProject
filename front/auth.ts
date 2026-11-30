@@ -3,6 +3,7 @@ import type { JWT } from '@auth/core/jwt';
 import Credentials from 'next-auth/providers/credentials';
 import { isAxiosError } from 'axios';
 import { publicApi } from '@/lib/api/publicApi';
+import { clientIpFrom } from '@/lib/server/backendHeaders';
 import type { TokenResponse } from '@/types/auth';
 
 /**
@@ -63,14 +64,20 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         email: { label: '이메일', type: 'email' },
         password: { label: '비밀번호', type: 'password' },
       },
-      async authorize(credentials) {
+      async authorize(credentials, request) {
         const email = credentials?.email;
         const password = credentials?.password;
         if (typeof email !== 'string' || typeof password !== 'string') return null;
 
         try {
           // FastAPI에서 검증 후 access/refresh token + 사용자 정보를 발급받는다.
-          const { data } = await publicApi.post<TokenResponse>('/api/auth/login', { email, password });
+          // 로그인 시도 제한은 IP 단위라 실제 브라우저 IP 를 함께 보낸다.
+          const clientIp = request ? clientIpFrom(request.headers) : null;
+          const { data } = await publicApi.post<TokenResponse>(
+            '/api/auth/login',
+            { email, password },
+            { headers: clientIp ? { 'X-Client-IP': clientIp } : undefined },
+          );
 
           return {
             id: String(data.user.id),

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@/auth';
+import { backendHeaders, clientIpFrom } from '@/lib/server/backendHeaders';
 
 const BACKEND_URL = process.env.API_URL ?? process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8000';
 
@@ -35,7 +36,10 @@ export async function proxyToBackend(
   const url = new URL(opts.backendPath, BACKEND_URL);
   request.nextUrl.searchParams.forEach((value, key) => url.searchParams.append(key, value));
 
-  const headers: HeadersInit = { Authorization: `Bearer ${session.accessToken}` };
+  const headers: HeadersInit = {
+    ...backendHeaders(clientIpFrom(request.headers)),
+    Authorization: `Bearer ${session.accessToken}`,
+  };
   const init: RequestInit = { method: request.method, headers };
 
   const contentType = request.headers.get('content-type') ?? '';
@@ -43,6 +47,10 @@ export async function proxyToBackend(
 
   if (hasBody && contentType.includes('multipart/form-data')) {
     init.body = await request.formData();
+  } else if (hasBody && contentType.includes('application/octet-stream')) {
+    // 큰 파일의 조각(lib/api/chunkedUpload.ts) — 텍스트로 읽으면 바이트가 깨진다.
+    init.body = await request.arrayBuffer();
+    (headers as Record<string, string>)['Content-Type'] = 'application/octet-stream';
   } else if (hasBody) {
     const raw = await request.text();
     if (raw) {

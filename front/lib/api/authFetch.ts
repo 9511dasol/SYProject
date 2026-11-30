@@ -1,5 +1,6 @@
 import { signOut } from 'next-auth/react';
 
+import { prepareUploadForm } from './chunkedUpload';
 import { messageFromBody } from './responseError';
 
 /** 조회성 요청의 기본 상한. 서버가 응답하지 않을 때 무한정 매달리지 않게 한다. */
@@ -60,6 +61,11 @@ export async function authFetch(
   init: AuthFetchInit = {},
 ): Promise<Response> {
   const { timeoutMs = DEFAULT_TIMEOUT_MS, signal, ...rest } = init;
+  // 큰 파일은 조각으로 먼저 올리고 참조로 바꾼다(Vercel 요청 본문 4.5MB 한도).
+  // 조각 전송은 아래 타임아웃에 넣지 않는다 — 90MB 파일이면 그 자체로 수십 초다.
+  if (rest.body instanceof FormData) {
+    rest.body = await prepareUploadForm(rest.body, signal);
+  }
   const limited = withTimeout(signal, timeoutMs);
 
   let response: Response;

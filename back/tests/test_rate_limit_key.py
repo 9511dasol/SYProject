@@ -74,7 +74,10 @@ def test_refresh_token_is_not_accepted_as_user_key():
 
 
 @pytest.fixture
-def limited_client() -> TestClient:
+def limited_client(monkeypatch) -> TestClient:
+    # 이 묶음은 limiter 배선(429)을 본다 — 카운터를 X-Forwarded-For 로 나누려고 신뢰를 켠다.
+    # (운영 기본값은 끔. IP 판별 규칙 자체는 위 테스트와 test_bff_auth 가 다룬다.)
+    monkeypatch.setattr(settings, "TRUST_PROXY_HEADERS", True)
     app = FastAPI()
     app.state.limiter = rate_limit.limiter
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)

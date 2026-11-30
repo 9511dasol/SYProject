@@ -8,6 +8,8 @@ from dataclasses import dataclass
 
 from fastapi import File, Form, HTTPException, Request, UploadFile
 
+from app.core import chunked_upload
+
 # ── 공통 업로드 상수 ───────────────────────────────────────────────────────────
 
 # 프런트 lib/imageFile.ts 의 MAX_IMAGE_MB 와 맞춘 값 — 바꿀 때 양쪽 함께.
@@ -61,13 +63,18 @@ def normalize_format(fmt: str) -> str:
 
 async def read_and_check_file(file: UploadFile) -> tuple[bytes, str]:
     """파일 바이트 읽기 + 실제 크기·MIME 검사 → (bytes, filename) 반환."""
-    file_bytes = await file.read()
+    if chunked_upload.is_ref(file):
+        # 4.5MB 를 넘는 사진은 조각으로 먼저 올라와 있다 — 원래 MIME 은 시작할 때 받아 둔 값.
+        file_bytes, meta = await chunked_upload.resolve(file, max_bytes=MAX_UPLOAD_BYTES)
+        mime = meta.content_type.lower().split(";")[0].strip()
+    else:
+        file_bytes = await file.read()
+        mime = (file.content_type or "").lower().split(";")[0].strip()
     if len(file_bytes) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail=_TOO_LARGE_DETAIL)
     if not file_bytes:
         raise HTTPException(status_code=400, detail="빈 파일입니다.")
 
-    mime = (file.content_type or "").lower().split(";")[0].strip()
     if mime and mime not in ALLOWED_MIME:
         raise HTTPException(
             status_code=415,

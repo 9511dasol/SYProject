@@ -11,6 +11,7 @@
 
 from fastapi import HTTPException, Request, UploadFile, status
 
+from app.core import chunked_upload
 from app.core.settings import settings
 
 CSV_EXTENSIONS: frozenset[str] = frozenset({".csv", ".tsv", ".txt"})
@@ -78,7 +79,11 @@ async def read_data_upload(
 
     _check_extension(filename, allowed_extensions)
 
-    content = await file.read(limit + 1)
+    if chunked_upload.is_ref(file):
+        # 4.5MB 를 넘는 파일은 조각으로 먼저 올라와 있다(app/core/chunked_upload.py).
+        content, _ = await chunked_upload.resolve(file, max_bytes=limit)
+    else:
+        content = await file.read(limit + 1)
     if len(content) > limit:
         raise _too_large(limit)
     if not content:

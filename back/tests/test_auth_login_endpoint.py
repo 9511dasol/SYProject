@@ -29,7 +29,10 @@ _PASSWORD = "correct-horse-battery"
 
 
 @pytest.fixture
-def client():
+def client(monkeypatch):
+    # 테스트마다 다른 X-Forwarded-For 로 IP 제한 카운터를 나눈다 — 운영 기본값은 신뢰 끔이라
+    # 여기서만 켠다(IP 판별 규칙은 test_bff_auth 가 다룬다).
+    monkeypatch.setattr(settings, "TRUST_PROXY_HEADERS", True)
     # TestClient는 동기 엔드포인트를 스레드풀에서 실행하므로, 같은 인메모리 DB를
     # 여러 스레드가 공유할 수 있게 StaticPool + check_same_thread=False 로 연다.
     engine = create_engine(

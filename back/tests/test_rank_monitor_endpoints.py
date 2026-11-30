@@ -229,6 +229,20 @@ def test_history_returns_snapshots_in_date_order(client):
 
 def test_upload_reports_alert_summary(client, monkeypatch):
     """적재 응답이 "알림이 나갔는지"를 함께 알려준다 — 수신자 미설정도 사유로 전달."""
+    # 메일 설정은 갖춰져 있고 수신자만 없는 상황을 고정한다 — 로컬 .env 에 기대면
+    # .env 가 없는 CI 에서는 "메일 설정이 비어 있습니다"가 먼저 나와 다른 사유가 된다.
+    from app.core.settings import settings
+
+    for name, value in {
+        "MAIL_ENABLED": True,
+        "MAIL_PROVIDER": "smtp",
+        "SMTP_HOST": "smtp.example.com",
+        "SMTP_USERNAME": "user",
+        "SMTP_PASSWORD": "secret",
+        "SMTP_FROM": "noreply@example.com",
+        "RANK_ALERT_RECIPIENTS": "",
+    }.items():
+        monkeypatch.setattr(settings, name, value)
     _create(client, breaches_required=1)   # 한 번만 이탈해도 하락
     res = _upload(client)
     assert res.status_code == 200

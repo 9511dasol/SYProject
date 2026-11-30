@@ -1,6 +1,7 @@
 import logging
 import math
 import re
+import threading
 from datetime import datetime
 from urllib.parse import quote
 
@@ -555,6 +556,19 @@ def _delete_periods(
         db_del.close()
 
 
+# 같은 기업의 "삭제 → 저장" 은 한 번에 하나씩 — 두 저장이 겹치면 한쪽의 삭제가 다른 쪽이
+# 막 넣은 행을 지우거나 되돌리기 스냅샷이 어긋난다. 예전에는 동기 저장이 이벤트 루프를
+# 붙잡아 우연히 직렬화됐지만, 스레드로 옮기면서 그 보장이 사라졌다(프로세스 1개라
+# 프로세스 안 잠금으로 충분하다).
+_save_locks: dict[int, threading.Lock] = {}
+_save_locks_guard = threading.Lock()
+
+
+def _company_save_lock(company_id: int) -> threading.Lock:
+    with _save_locks_guard:
+        return _save_locks.setdefault(company_id, threading.Lock())
+
+
 def _run_save_task(
     task_id: str,
     df: pd.DataFrame,
@@ -575,30 +589,31 @@ def _run_save_task(
         task_store.update_task(task_id, status="processing", progress=10)
 
         # ── 1단계: replace 시 기존 행 삭제 (독립 트랜잭션으로 먼저 커밋) ──────────
-        deleted, delete_undo_id, pre_delete_rows = 0, "", []
-        if replace:
-            deleted, delete_undo_id, pre_delete_rows = _delete_periods(periods, company_id)
+        with _company_save_lock(company_id):
+            deleted, delete_undo_id, pre_delete_rows = 0, "", []
+            if replace:
+                deleted, delete_undo_id, pre_delete_rows = _delete_periods(periods, company_id)
 
-        task_store.update_task(task_id, progress=50)
+            task_store.update_task(task_id, progress=50)
 
-        # ── 2단계: 새 데이터 저장 (_upsert 내부에서 engine.begin() 사용) ─────────
-        # 1단계 삭제가 이미 커밋됐으므로, 여기서 실패하면 지운 기간을 되돌려 놓아야
-        # 한 달치 데이터가 통째로 사라지지 않는다.
-        try:
-            saved, _, undo_id = MarketingRepository(None, company_id).save_mapped_dataframe(df)
-        except Exception:
-            if pre_delete_rows:
-                logger.exception(
-                    "엑셀 저장 실패 — 삭제했던 %d개 행을 되돌립니다 (task=%s)", len(pre_delete_rows), task_id
-                )
-                try:
-                    marketing_repo.restore_rows(pre_delete_rows, company_id=company_id)
-                except Exception:
+            # ── 2단계: 새 데이터 저장 (_upsert 내부에서 engine.begin() 사용) ─────────
+            # 1단계 삭제가 이미 커밋됐으므로, 여기서 실패하면 지운 기간을 되돌려 놓아야
+            # 한 달치 데이터가 통째로 사라지지 않는다.
+            try:
+                saved, _, undo_id = MarketingRepository(None, company_id).save_mapped_dataframe(df)
+            except Exception:
+                if pre_delete_rows:
                     logger.exception(
-                        "되돌리기 실패 — undo_id=%s 로 수동 복구가 필요합니다 (task=%s)",
-                        delete_undo_id, task_id,
+                        "엑셀 저장 실패 — 삭제했던 %d개 행을 되돌립니다 (task=%s)", len(pre_delete_rows), task_id
                     )
-            raise
+                    try:
+                        marketing_repo.restore_rows(pre_delete_rows, company_id=company_id)
+                    except Exception:
+                        logger.exception(
+                            "되돌리기 실패 — undo_id=%s 로 수동 복구가 필요합니다 (task=%s)",
+                            delete_undo_id, task_id,
+                        )
+                raise
 
         # replace 저장에서는 1단계 삭제가 되돌림의 기준이다. save_mapped_dataframe 이
         # 만든 undo_id 는 이미 비워진 기간을 읽어 스냅샷이 비어 있어 아무것도 복원하지
@@ -660,11 +675,15 @@ async def start_save_excel_task(
     """
     check_content_length(request)
     content = await read_data_upload(file, allowed_extensions=REPORT_EXTENSIONS)
-    df, _, comments = _excel_to_df(content, period, file.filename or "")
+    # 파싱(수 초~수 분)과 작업 행 생성(DB 커밋)은 블로킹이다 — 이벤트 루프에서 돌리면
+    # 그동안 다른 고객사 요청과 /healthz 까지 전부 멈춘다.
+    df, _, comments = await run_in_threadpool(
+        _excel_to_df, content, period, file.filename or ""
+    )
     periods = _periods_in_df(df)
 
-    task_id = task_store.create_task(
-        _KIND_SAVE, user_id=ctx.user.id, company_id=ctx.company_id
+    task_id = await run_in_threadpool(
+        task_store.create_task, _KIND_SAVE, user_id=ctx.user.id, company_id=ctx.company_id
     )
     background_tasks.add_task(
         _run_save_task,
@@ -988,7 +1007,8 @@ async def upload_files(
     check_content_length(request)
     file_data: list[FileEntry] = await read_data_uploads(files, allowed_extensions=CSV_EXTENSIONS)
 
-    task_id = task_store.create_task(
+    task_id = await run_in_threadpool(
+        task_store.create_task,
         _KIND_UPLOAD,
         status=TaskStatus.PENDING.value,
         user_id=ctx.user.id,
@@ -1073,11 +1093,14 @@ async def list_excel_periods(
     """
     check_content_length(request)
     content = await read_data_upload(file, allowed_extensions=REPORT_EXTENSIONS)
-    try:
+
+    def _summaries() -> list[dict]:
         svc = detect_report_format(content, file.filename or "")
-        return ExcelPeriodListResponse.model_validate(
-            {"periods": svc.list_period_summaries(content)}
-        )
+        return svc.list_period_summaries(content)
+
+    try:
+        summaries = await run_in_threadpool(_summaries)
+        return ExcelPeriodListResponse.model_validate({"periods": summaries})
     except Exception as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
@@ -1101,9 +1124,13 @@ async def load_excel(
     """
     check_content_length(request)
     content = await read_data_upload(file, allowed_extensions=REPORT_EXTENSIONS)
-    try:
+
+    def _read() -> list[dict]:
         svc = detect_report_format(content, file.filename or "")
-        reports = svc.read_reports(content, periods=period or None)
+        return svc.read_reports(content, periods=period or None)
+
+    try:
+        reports = await run_in_threadpool(_read)
     except Exception as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
@@ -1129,36 +1156,51 @@ async def save_excel_data(
     """
     check_content_length(request)
     content = await read_data_upload(file, allowed_extensions=REPORT_EXTENSIONS)
-    df, _, comments = _excel_to_df(content, period, file.filename or "")
+    # 파싱·삭제·저장이 전부 블로킹이라(대용량에서 수 분) 통째로 이벤트 루프 밖에서 돌린다.
+    return await run_in_threadpool(
+        _save_excel_sync, content, file.filename or "", period, replace, save_comment, ctx.company_id
+    )
+
+
+def _save_excel_sync(
+    content: bytes,
+    filename: str,
+    period: list[str] | None,
+    replace: bool,
+    save_comment: bool,
+    company_id: int,
+) -> dict:
+    df, _, comments = _excel_to_df(content, period, filename)
     periods = _periods_in_df(df)
 
-    deleted, delete_undo_id, pre_delete_rows = 0, "", []
-    if replace:
-        try:
-            deleted, delete_undo_id, pre_delete_rows = _delete_periods(
-                periods, ctx.company_id
-            )
-        except Exception as exc:
-            raise server_error("기존 데이터를 삭제하지 못했습니다. 잠시 후 다시 시도해 주세요.", exc)
-
-    try:
-        saved, _, _undo_id = MarketingRepository(None, ctx.company_id).save_mapped_dataframe(df)
-    except Exception as exc:
-        # 삭제는 이미 커밋됐다 — 되돌리지 않으면 해당 기간이 통째로 비어버린다.
-        if pre_delete_rows:
-            logger.exception("엑셀 저장 실패 — 삭제했던 %d개 행을 되돌립니다", len(pre_delete_rows))
+    with _company_save_lock(company_id):
+        deleted, delete_undo_id, pre_delete_rows = 0, "", []
+        if replace:
             try:
-                marketing_repo.restore_rows(pre_delete_rows, company_id=ctx.company_id)
-            except Exception:
-                logger.exception("되돌리기 실패 — undo_id=%s 로 수동 복구가 필요합니다", delete_undo_id)
-        raise server_error("저장하지 못했습니다. 잠시 후 다시 시도해 주세요.", exc)
+                deleted, delete_undo_id, pre_delete_rows = _delete_periods(
+                    periods, company_id
+                )
+            except Exception as exc:
+                raise server_error("기존 데이터를 삭제하지 못했습니다. 잠시 후 다시 시도해 주세요.", exc)
+
+        try:
+            saved, _, _undo_id = MarketingRepository(None, company_id).save_mapped_dataframe(df)
+        except Exception as exc:
+            # 삭제는 이미 커밋됐다 — 되돌리지 않으면 해당 기간이 통째로 비어버린다.
+            if pre_delete_rows:
+                logger.exception("엑셀 저장 실패 — 삭제했던 %d개 행을 되돌립니다", len(pre_delete_rows))
+                try:
+                    marketing_repo.restore_rows(pre_delete_rows, company_id=company_id)
+                except Exception:
+                    logger.exception("되돌리기 실패 — undo_id=%s 로 수동 복구가 필요합니다", delete_undo_id)
+            raise server_error("저장하지 못했습니다. 잠시 후 다시 시도해 주세요.", exc)
 
     # 코멘트 저장이 실패해도 이미 들어간 데이터를 되돌리지는 않는다 — 부가 정보라서
     # 여기서 500을 던지면 "저장이 안 됐다"로 읽히고 사용자가 같은 파일을 다시 올린다.
     saved_comments = 0
     if save_comment:
         try:
-            saved_comments = _save_period_comments(comments, ctx.company_id)
+            saved_comments = _save_period_comments(comments, company_id)
         except Exception:
             logger.exception("코멘트 저장 실패 (데이터는 저장됨)")
 

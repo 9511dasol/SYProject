@@ -18,7 +18,38 @@ env:
   REPO_URL: https://github.com/9511dasol/SYProject.git
 
 jobs:
+  # 배포 전에 테스트·린트를 통과해야 한다. 예전에는 push 가 곧바로 운영 DB 마이그레이션과
+  # 컨테이너 교체로 이어져, 테스트를 빠뜨린 커밋도 그대로 운영에 들어갔다.
+  # 테스트는 sqlite·가짜 외부 호출로 돌아 DB·비밀값 없이 실행된다.
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: back
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: back/uv.lock
+
+      # --locked: pyproject.toml 과 uv.lock 이 어긋나면 실패한다. --frozen 만 쓰면 다음
+      # uv run 이 조용히 다시 풀어 테스트는 통과하고, 정작 운영 이미지는 낡은 lock 으로
+      # 설치되는 틈이 생긴다. 이후 단계는 --frozen 으로 다시 풀지 않게 한다.
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Lint
+        run: uv run --frozen ruff check .
+
+      - name: Test
+        run: uv run --frozen pytest -q
+
   deploy:
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -43,6 +74,7 @@ jobs:
       - name: Build, migrate, and deploy on VM
         run: |
           ssh -i ~/.ssh/deploy_key \
+            -o ServerAliveInterval=30 -o ServerAliveCountMax=10 \
             "${{ secrets.NCP_VM_USER }}@${{ secrets.NCP_VM_HOST }}" \
             "DEPLOY_DIR='${{ env.DEPLOY_DIR }}' REPO_DIR='${{ env.REPO_DIR }}' REPO_URL='${{ env.REPO_URL }}' SHA='${{ github.sha }}' bash -s" <<'EOF'
           set -euo pipefail
@@ -56,6 +88,24 @@ jobs:
 
           IMAGE="back-api:$SHA"
           docker build -t "$IMAGE" -t back-api:latest "$REPO_DIR/back"
+
+          # 컨테이너 교체는 수 초~20초 앱을 내린다. 그 순간이 크론 정각과 겹치면 그 회차가
+          # 실행되지 않는다(스케줄러는 메모리에만 잡을 들고 있다). 순위 수집(08:00)·순위
+          # 알림과 월간 리포트(09:00) 앞뒤에는 교체를 미룬다(시각은 back/app/core/settings.py
+          # 의 *_CRON_HOUR 기본값과 맞춘다).
+          # 빌드 뒤·마이그레이션 앞에서 기다린다 — 빌드는 몇 분 걸려 시작 시각으로는 못
+          # 막고, 마이그레이션 뒤에 기다리면 그동안 옛 코드가 새 스키마 위에서 크론을 돈다.
+          # 마이그레이션은 수 초라 그 뒤 교체가 창 안으로 다시 들어가지 않는다.
+          kst_minutes() { echo $(( 10#$(TZ=Asia/Seoul date +%H) * 60 + 10#$(TZ=Asia/Seoul date +%M) )); }
+          in_cron_window() {
+            local now; now=$(kst_minutes)
+            { [ "$now" -ge 475 ] && [ "$now" -lt 490 ]; } || { [ "$now" -ge 535 ] && [ "$now" -lt 550 ]; }
+          }
+          while in_cron_window; do
+            # 30초마다 한 줄씩 남긴다 — 출력 없이 오래 쉬면 SSH 세션이 끊길 수 있다.
+            echo "크론 시각과 겹쳐 교체를 미루는 중 (KST $(TZ=Asia/Seoul date +%H:%M))"
+            sleep 30
+          done
 
           echo "--- 마이그레이션 ---"
           docker run --rm --env-file "$DEPLOY_DIR/app.env" "$IMAGE" \

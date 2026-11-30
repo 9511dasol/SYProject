@@ -180,8 +180,9 @@ class Settings(BaseSettings):
     REFRESH_TOKEN_EXPIRE_DAYS: int = 14
 
     # 업로드 상한
-    # CSV·Excel 업로드 한 건(그리고 다중 업로드의 합계) 상한
-    MAX_DATA_UPLOAD_MB: int = 50
+    # CSV·Excel 업로드 한 건(그리고 다중 업로드의 합계) 상한.
+    # 실제 월간 리포트 엑셀이 86~90MB 라 50MB 로는 받을 수 없었다(파싱은 1초대).
+    MAX_DATA_UPLOAD_MB: int = 100
     # 모든 요청의 본문 상한 — 미들웨어가 Content-Length로 먼저 거른다.
     # 이미지 업로드(50MB)와 다중 CSV 업로드를 모두 수용할 수 있게 넉넉히 잡는다.
     MAX_REQUEST_MB: int = 100
@@ -197,8 +198,13 @@ class Settings(BaseSettings):
     RATE_LIMIT_STORAGE_URI: str = "memory://"
     RATE_LIMIT_LOGIN: str = "10/minute"
     RATE_LIMIT_AI: str = "30/hour"
-    # 프록시(Cloud Run/Vercel) 뒤에 있으면 X-Forwarded-For로 클라이언트 IP를 판별한다.
-    TRUST_PROXY_HEADERS: bool = True
+    # X-Forwarded-For 를 그대로 믿을지. 기본은 끔 — 백엔드 포트가 인터넷에 열려 있으면
+    # 누구나 이 헤더를 바꿔 로그인 IP 제한을 피할 수 있다. BFF 를 거치는 요청의 실제
+    # 브라우저 IP 는 BFF_SHARED_SECRET 이 맞을 때 X-Client-IP 로 받는다(app/core/bff_auth.py).
+    TRUST_PROXY_HEADERS: bool = False
+    # BFF ↔ 백엔드 공유 비밀. 설정하면 이 값을 X-BFF-Secret 헤더로 보낸 요청만 받는다
+    # (/healthz 제외). 비우면 검사하지 않는다 — 프런트(Vercel)에 먼저 넣고 나서 넣는다.
+    BFF_SHARED_SECRET: str = ""
 
     @field_validator("*", mode="before")
     @classmethod

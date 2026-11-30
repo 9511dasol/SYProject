@@ -1,6 +1,7 @@
 import logging
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 
 from app.core.feature_flags import require_feature_flag
 from app.core.security import get_current_user
@@ -26,7 +27,8 @@ async def parse_keyword_compare(request: Request, file: UploadFile = File(...)) 
     check_content_length(request)
     content = await read_data_upload(file, allowed_extensions=EXCEL_EXTENSIONS)
     try:
-        parsed = KeywordCompareService().parse_file(content)
+        # pandas 파싱은 블로킹이다 — 이벤트 루프에서 돌리면 그동안 서버 전체가 멈춘다.
+        parsed = await run_in_threadpool(KeywordCompareService().parse_file, content)
     except Exception as exc:
         # pandas/openpyxl 내부 예외 문자열을 그대로 내보내지 않는다 — 사용자에게는
         # 의미 없고 내부 구현의 단서가 된다. 원인은 서버 로그에만 남긴다.

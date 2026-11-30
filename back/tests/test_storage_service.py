@@ -15,8 +15,16 @@ import pytest
 from app.core.settings import settings
 from app.services import storage_service as svc
 
-BUCKET = settings.SUPABASE_STORAGE_BUCKET
-BASE = settings.SUPABASE_URL
+# 로컬 .env 의 실제 주소에 기대지 않는다 — .env 가 없는 CI 에서는 SUPABASE_URL 이 비어
+# "절대 URL" 검사가 깨진다. 아래 autouse 픽스처가 이 값으로 고정한다.
+BUCKET = "unit-test-bucket"
+BASE = "https://unit-test.supabase.co"
+
+
+@pytest.fixture(autouse=True)
+def _pinned_storage_settings(monkeypatch):
+    monkeypatch.setattr(settings, "SUPABASE_URL", BASE)
+    monkeypatch.setattr(settings, "SUPABASE_STORAGE_BUCKET", BUCKET)
 
 
 class _Resp:

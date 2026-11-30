@@ -14,17 +14,24 @@
 from fastapi import Request
 from slowapi import Limiter
 
+from app.core.bff_auth import CLIENT_IP_HEADER, has_valid_bff_secret
 from app.core.security import decode_access_token
 from app.core.settings import settings
 
 
 def client_ip(request: Request) -> str:
-    """클라이언트 IP. 프록시(Cloud Run/Vercel) 뒤에 있으면 X-Forwarded-For를 본다.
+    """클라이언트 IP.
 
-    X-Forwarded-For는 클라이언트가 위조할 수 있으므로 신뢰 경계로 쓰면 안 된다 —
-    여기서는 어디까지나 "정상 사용자가 실수로 도배하는 것"과 "단순 스크립트 공격"을
-    걸러내는 용도이고, 계정 보호는 로그인 실패 카운터가 맡는다.
+    BFF 가 공유 비밀과 함께 보낸 X-Client-IP 가 가장 정확하다 — 그 외에는 모든 사용자가
+    Vercel 출구 IP 하나로 묶여 서로의 한도를 나눠 쓴다. 비밀 없이 들어온 요청의 헤더는
+    누구나 위조할 수 있으므로 믿지 않는다. X-Forwarded-For 는 TRUST_PROXY_HEADERS 를
+    명시적으로 켠 구성(신뢰할 수 있는 리버스 프록시 뒤)에서만 본다.
+    계정 보호는 어디까지나 로그인 실패 카운터가 맡는다.
     """
+    if has_valid_bff_secret(request):
+        forwarded_ip = request.headers.get(CLIENT_IP_HEADER, "").strip()
+        if forwarded_ip:
+            return forwarded_ip
     if settings.TRUST_PROXY_HEADERS:
         forwarded = request.headers.get("X-Forwarded-For", "")
         if forwarded:

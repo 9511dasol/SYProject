@@ -1,8 +1,10 @@
 import logging
 import time
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
+from apscheduler.executors.pool import ThreadPoolExecutor
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -10,6 +12,9 @@ from fastapi.responses import JSONResponse
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
+from app.core.bff_auth import EXEMPT_PATHS as BFF_EXEMPT_PATHS
+from app.core.bff_auth import bff_secret_required, has_valid_bff_secret
+from app.core import chunked_upload
 from app.core.database import SessionLocal
 from app.core.errors import GENERIC_SERVER_ERROR
 from app.core.logging_config import configure_logging
@@ -47,6 +52,7 @@ from app.routers import (
     marketing_router,
     rank_monitor_router,
     system_setting_router,
+    upload_router,
     user_admin_router,
 )
 from app.services import task_store, trial_service
@@ -62,7 +68,25 @@ logger = logging.getLogger(__name__)
 # 시간대를 명시한다 — 생략하면 APScheduler 가 프로세스 로컬 시간대를 쓴다. 운영
 # 컨테이너는 python:3.14-slim 기본값인 UTC 라(호스트 VM 은 KST 인데도) 아래 크론들이
 # 9시간씩 밀려 돌았다: "아침 알림"(hour=9)이 한국시간 18시, "새벽 정리"(hour=4)가 13시.
-scheduler = AsyncIOScheduler(timezone=settings.SCHEDULER_TIMEZONE)
+#
+# job_defaults — APScheduler 기본값은 misfire_grace_time=1초다. 정각에 실행 스레드가
+# 잠깐만 밀려도(다건 이미지 생성, 무거운 요청) "missed by" 로그만 남기고 그 회차를
+# 건너뛴다. 월간 리포트라면 그 달은 발송되지 않는다. 1시간까지는 늦게라도 실행하고,
+# 밀린 회차가 여럿이면 한 번만(coalesce) 돌린다.
+#
+# executors — 기본값은 이벤트 루프의 기본 스레드 풀(2 vCPU 에서 6개)을 쓰는데, 이미지
+# 생성의 asyncio.to_thread 도 같은 풀을 쓴다. 요청이 풀을 다 차지하면 크론이 정각에
+# 시작하지 못하므로 크론 전용 풀을 따로 둔다(잡은 전부 동기 함수다).
+scheduler = AsyncIOScheduler(
+    timezone=settings.SCHEDULER_TIMEZONE,
+    executors={"default": ThreadPoolExecutor(max_workers=4)},
+    job_defaults={"misfire_grace_time": 3600, "coalesce": True, "max_instances": 1},
+)
+
+
+def _local_today() -> date:
+    """크론과 같은 시간대의 오늘 — 컨테이너는 UTC 라 date.today() 는 하루 어긋날 수 있다."""
+    return datetime.now(ZoneInfo(settings.SCHEDULER_TIMEZONE)).date()
 
 # 관리자 페이지 "기능 플래그" 기본값 — key: (기본값, 설명)
 _DEFAULT_FEATURE_FLAGS: dict[str, tuple[str, str]] = {
@@ -143,7 +167,9 @@ def _auto_send_report() -> None:
         return
 
     recipients = [r.strip() for r in recipients_raw.split(",") if r.strip()]
-    today = date.today()
+    # "지난달"은 한국 날짜 기준이어야 한다. date.today() 는 컨테이너(UTC) 날짜라,
+    # 발송 시각을 9시 이전으로 당기면 1일 아침에 전전달 리포트가 나간다.
+    today = _local_today()
     curr_month = today.month - 1 or 12
     curr_year = today.year if today.month > 1 else today.year - 1
     prev_month = curr_month - 1 or 12
@@ -171,6 +197,10 @@ def _purge_expired_tasks() -> None:
     tasks, undos = task_store.purge_expired()
     if tasks or undos:
         logger.info("만료 정리 — 작업 %d건, 되돌리기 스냅샷 %d건 삭제", tasks, undos)
+    # 끝나지 않은 조각 업로드(화면을 닫는 등)도 같은 주기로 비운다.
+    stale = chunked_upload.purge_stale()
+    if stale:
+        logger.info("만료 정리 — 미완성 조각 업로드 %d건 삭제", stale)
 
 
 def _purge_expired_trials() -> None:
@@ -398,7 +428,18 @@ async def lifespan(_: FastAPI):
     logger.info("APScheduler stopped")
 
 
-app = FastAPI(title="Marketing AI Pipeline API", version="1.0.0", lifespan=lifespan)
+# 운영에서는 API 문서를 열지 않는다 — 운영자 전용(/api/dev/*) 경로까지 전체 구조가
+# 인터넷에 그대로 보였다. 프런트 타입 생성은 scripts/export_openapi.py 가 app.openapi()
+# 를 직접 호출하므로 영향이 없다.
+_docs_enabled = not settings.is_production
+app = FastAPI(
+    title="Marketing AI Pipeline API",
+    version="1.0.0",
+    lifespan=lifespan,
+    docs_url="/docs" if _docs_enabled else None,
+    redoc_url="/redoc" if _docs_enabled else None,
+    openapi_url="/openapi.json" if _docs_enabled else None,
+)
 
 # slowapi: 데코레이터가 app.state.limiter를 찾고, 초과 시 429를 응답한다.
 app.state.limiter = limiter
@@ -436,6 +477,22 @@ async def limit_request_size(request: Request, call_next):
     return await call_next(request)
 
 
+@app.middleware("http")
+async def require_bff_secret(request: Request, call_next):
+    """BFF_SHARED_SECRET 이 설정돼 있으면 BFF 를 거치지 않은 요청을 거절한다.
+
+    인증·본문 파싱보다 먼저 끊어서, 직접 접근한 요청이 로그인 시도나 업로드 파싱
+    비용을 만들지 못하게 한다. 설정 전에는 아무것도 하지 않는다(bff_auth 모듈 설명).
+    """
+    if (
+        bff_secret_required()
+        and request.url.path not in BFF_EXEMPT_PATHS
+        and not has_valid_bff_secret(request)
+    ):
+        return JSONResponse({"detail": "허용되지 않은 접근입니다."}, status_code=status.HTTP_403_FORBIDDEN)
+    return await call_next(request)
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
@@ -462,6 +519,7 @@ app.include_router(admin_ai_usage_log_router.router)
 app.include_router(admin_report_log_router.router)
 app.include_router(admin_period_router.router)
 app.include_router(dev_router.router)
+app.include_router(upload_router.router)
 
 if settings.MAIL_ENABLED:
     from app.routers import report_mail_router

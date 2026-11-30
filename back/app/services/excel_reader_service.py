@@ -25,13 +25,37 @@ def _date_str(v) -> str:
     return str(v)[:10]
 
 
-def _cell_val(ws, row: int, col: int):
-    v = ws.cell(row, col).value
+def _cell_val(v):
     if isinstance(v, datetime):
         return v.strftime("%Y-%m-%d")
     if isinstance(v, float) and (math.isnan(v) or math.isinf(v)):
         return 0.0
     return v
+
+
+class _Grid:
+    """시트의 한 사각 범위를 한 번에 읽어 (행, 열) → 값으로 들고 있는다.
+
+    read_only 모드의 ws.cell() 은 호출마다 시트 XML 을 처음부터 다시 훑는다. 리포트
+    한 기간을 셀 단위로 집으면 시트를 수천 번 스캔해 기간당 약 10초가 걸렸고, 18기간
+    파일이면 3분 동안 서버가 멈췄다. 범위를 iter_rows 로 한 번만 흘려 읽으면 같은 값이
+    수십 ms 에 나온다. 값이 없는 칸은 ws.cell().value 와 똑같이 None 이다.
+
+    read_only 의 iter_rows 는 빈 행을 건너뛰고, 빈 칸은 좌표가 없는 EmptyCell 로 준다.
+    그래서 순번이 아니라 셀이 가진 row/column 으로 자리를 잡는다.
+    """
+
+    def __init__(self, ws, min_row: int, max_row: int, max_col: int):
+        self._cells: dict[tuple[int, int], object] = {}
+        for row in ws.iter_rows(min_row=min_row, max_row=max_row, max_col=max_col):
+            for cell in row:
+                r = getattr(cell, "row", None)
+                c = getattr(cell, "column", None)
+                if r is not None and c is not None and cell.value is not None:
+                    self._cells[(r, c)] = cell.value
+
+    def value(self, row: int, col: int):
+        return self._cells.get((row, col))
 
 
 # summary 시트 row 6 컬럼 순서 (col 2~21, 0-indexed offset 0~19)
@@ -148,13 +172,16 @@ class ExcelReaderService:
         sname = f"summary_{period}"
         if sname not in wb.sheetnames:
             raise ValueError(f"'{sname}' 시트를 찾을 수 없습니다.")
-        ws = wb[sname]
+        # summary 시트에서 쓰는 칸은 전부 3~101행, 2~21열 안에 있다.
+        ws = _Grid(wb[sname], min_row=3, max_row=101, max_col=21)
 
         media = {}
         for sheet_prefix, db_label in self.SHEET_TO_LABEL.items():
             ms = f"{sheet_prefix}_{period}"
             if ms in wb.sheetnames and db_label not in media:
-                media[db_label] = self._parse_media_sheet(wb[ms])
+                media[db_label] = self._parse_media_sheet(
+                    _Grid(wb[ms], min_row=21, max_row=53, max_col=34)
+                )
 
         return {
             "period": period,
@@ -179,23 +206,23 @@ class ExcelReaderService:
 
     def _parse_period_info(self, ws) -> dict:
         return {
-            "remaining_days": int(_safe(ws.cell(3, 2).value)),
-            "elapsed_days": int(_safe(ws.cell(3, 3).value)),
-            "total_days": int(_safe(ws.cell(3, 4).value)),
+            "remaining_days": int(_safe(ws.value(3, 2))),
+            "elapsed_days": int(_safe(ws.value(3, 3))),
+            "total_days": int(_safe(ws.value(3, 4))),
         }
 
     def _parse_sa_total(self, ws) -> dict:
         """summary 시트 rows 7~14: 전년/전월/당월/YOY/MOM/전주/금주/WoW"""
         # 컬럼 헤더는 row 6 (col 2~21)
         headers = [
-            str(ws.cell(6, c).value or "").replace("\n", " ")
+            str(ws.value(6, c) or "").replace("\n", " ")
             for c in range(2, 22)
         ]
 
         def _parse_comparison_row(row_num: int, label: str) -> dict:
             row: dict = {"label": label}
             for i, key in enumerate(SA_TOTAL_COLS):
-                v = ws.cell(row_num, 2 + i).value
+                v = ws.value(row_num, 2 + i)
                 if key == "date":
                     row[key] = _date_str(v) if isinstance(v, datetime) else str(v or "")
                 else:
@@ -219,47 +246,47 @@ class ExcelReaderService:
     def _parse_budget_table(self, ws) -> list[dict]:
         rows = []
         for r in range(21, 29):
-            category = ws.cell(r, 3).value
+            category = ws.value(r, 3)
             if not category:
                 continue
             rows.append({
                 "category": str(category),
-                "budget": _safe(ws.cell(r, 4).value),
-                "spent": _safe(ws.cell(r, 5).value),
-                "burn_rate": _safe(ws.cell(r, 6).value),
-                "impressions": _safe(ws.cell(r, 10).value),
-                "clicks": _safe(ws.cell(r, 11).value),
-                "cost_vat": _safe(ws.cell(r, 12).value),
-                "total_conv": _safe(ws.cell(r, 13).value),
-                "conv_rate": _safe(ws.cell(r, 14).value),
-                "conv_cost": _safe(ws.cell(r, 15).value),
+                "budget": _safe(ws.value(r, 4)),
+                "spent": _safe(ws.value(r, 5)),
+                "burn_rate": _safe(ws.value(r, 6)),
+                "impressions": _safe(ws.value(r, 10)),
+                "clicks": _safe(ws.value(r, 11)),
+                "cost_vat": _safe(ws.value(r, 12)),
+                "total_conv": _safe(ws.value(r, 13)),
+                "conv_rate": _safe(ws.value(r, 14)),
+                "conv_cost": _safe(ws.value(r, 15)),
             })
         return rows
 
     def _parse_comment(self, ws) -> str:
-        v = ws.cell(32, 2).value
+        v = ws.value(32, 2)
         return str(v) if v else ""
 
     def _parse_daily_total(self, ws) -> list[dict]:
         rows = []
         for r in range(70, 102):
-            date_val = ws.cell(r, 2).value
+            date_val = ws.value(r, 2)
             if date_val is None:
                 continue
-            imp = _safe(ws.cell(r, 3).value)
-            clk = _safe(ws.cell(r, 4).value)
+            imp = _safe(ws.value(r, 3))
+            clk = _safe(ws.value(r, 4))
             if imp == 0 and clk == 0:
                 continue
             rows.append({
                 "date": _date_str(date_val),
                 "impressions": imp,
                 "clicks": clk,
-                "ctr": _safe(ws.cell(r, 5).value),
-                "cpc": _safe(ws.cell(r, 6).value),
-                "cost": _safe(ws.cell(r, 7).value),
-                "total_conv": _safe(ws.cell(r, 9).value),
-                "conv_rate": _safe(ws.cell(r, 10).value),
-                "conv_cost": _safe(ws.cell(r, 11).value),
+                "ctr": _safe(ws.value(r, 5)),
+                "cpc": _safe(ws.value(r, 6)),
+                "cost": _safe(ws.value(r, 7)),
+                "total_conv": _safe(ws.value(r, 9)),
+                "conv_rate": _safe(ws.value(r, 10)),
+                "conv_cost": _safe(ws.value(r, 11)),
             })
         return rows
 
@@ -268,7 +295,7 @@ class ExcelReaderService:
         # Do NOT stop at the first None — some templates have sparse headers.
         raw: list[str] = []
         for c in range(2, 35):
-            v = ws.cell(21, c).value
+            v = ws.value(21, c)
             raw.append("" if v is None else str(v).replace("\n", " "))
         # Drop trailing empty entries so len(headers) == useful column count.
         while raw and raw[-1] == "":
@@ -287,7 +314,7 @@ class ExcelReaderService:
         return {"headers": headers, "total": total, "daily": daily}
 
     def _parse_row(self, ws, row_num: int, ncols: int) -> list:
-        return [_cell_val(ws, row_num, 2 + i) for i in range(ncols)]
+        return [_cell_val(ws.value(row_num, 2 + i)) for i in range(ncols)]
 
     def to_db_dataframe(self, report: dict):
         """media 시트 데이터를 DB 저장용 DataFrame으로 변환"""
