@@ -90,8 +90,22 @@ def login(request: Request, body: UserLogin, db: Session = Depends(get_db)):
     if user is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="이메일 또는 비밀번호가 올바르지 않습니다.")
 
-    # 기업 정지·체험 만료는 로그인 단계에서 바로 거절한다.
-    ensure_company_access(db, user)
+    # 아래 거절은 비밀번호가 맞은 뒤에만 도달한다 — 틀린 시도에는 계정 상태가 드러나지 않는다.
+    #
+    # 401 이 아니라 403 인 이유: 화면은 로그인 401 을 전부 "비밀번호 틀림"으로 안내한다.
+    # 예전에는 비활성 계정에 토큰을 내줘서 첫 요청에서 이유 없이 튕겼고, 기업 정지·체험
+    # 만료는 401 로 거절돼 "비밀번호 틀림"으로 보였다. 사용자가 할 일(관리자 문의)이
+    # 다르므로 원인을 그대로 전한다. 매 요청 검사(get_current_user)는 401 그대로다 —
+    # 이미 들어와 있던 세션은 그 401 로 로그아웃돼야 한다.
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="비활성화된 계정입니다. 관리자에게 문의해 주세요.",
+        )
+    try:
+        ensure_company_access(db, user)
+    except HTTPException as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=exc.detail) from exc
     return _to_token_response(user)
 
 

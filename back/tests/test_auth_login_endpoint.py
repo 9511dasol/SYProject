@@ -54,7 +54,9 @@ def client():
     app.dependency_overrides[get_db] = lambda: session
 
     try:
-        yield TestClient(app)
+        tc = TestClient(app)
+        tc.db = session  # 계정·기업 상태를 바꿔 보는 테스트용
+        yield tc
     finally:
         app.dependency_overrides.clear()
         session.close()
@@ -93,3 +95,64 @@ def test_repeated_failures_lock_the_account_with_429(client):
 
     # 잠긴 뒤에는 올바른 비밀번호도 거부한다
     assert _login(client, _PASSWORD, ip).status_code == 429
+
+
+# ── 비밀번호는 맞지만 들어올 수 없는 계정 ────────────────────────────────────
+#
+# 화면은 로그인 401 을 전부 "비밀번호 틀림"으로 안내한다. 그래서 비밀번호가 맞은 뒤의
+# 거절(비활성 계정·기업 정지·체험 만료)은 403 + 원인 문구로 돌려줘야 한다. 예전에는
+# 비활성 계정에 토큰을 내줘 첫 요청에서 이유 없이 튕겼고, 기업 정지·체험 만료는 401
+# 이라 "비밀번호 틀림"으로 보였다.
+
+def _user(client) -> User:
+    return client.db.query(User).filter_by(email=_EMAIL).one()
+
+
+def _company(client) -> Company:
+    return client.db.get(Company, 1)
+
+
+def test_inactive_user_is_rejected_with_403_and_reason(client):
+    _user(client).is_active = False
+    client.db.commit()
+
+    response = _login(client, _PASSWORD, "198.51.100.20")
+
+    assert response.status_code == 403
+    assert "비활성화된 계정" in response.json()["detail"]
+    assert "access_token" not in response.json()
+
+
+def test_inactive_user_with_wrong_password_still_gets_the_generic_401(client):
+    """계정 상태는 비밀번호가 맞은 뒤에만 알려 준다 — 틀린 시도에 드러나면 안 된다."""
+    _user(client).is_active = False
+    client.db.commit()
+
+    response = _login(client, "wrong", "198.51.100.21")
+
+    assert response.status_code == 401
+    assert "비활성" not in response.json()["detail"]
+
+
+def test_suspended_company_is_rejected_with_403_and_reason(client):
+    _company(client).is_active = False
+    client.db.commit()
+
+    response = _login(client, _PASSWORD, "198.51.100.22")
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "소속 기업이 비활성화되었습니다."
+
+
+def test_expired_trial_is_rejected_with_403_and_reason(client):
+    from datetime import datetime, timedelta, timezone
+
+    company = _company(client)
+    company.is_trial = True
+    company.expires_at = datetime.now(timezone.utc) - timedelta(days=1)
+    client.db.commit()
+
+    response = _login(client, _PASSWORD, "198.51.100.23")
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "체험 기간이 종료되었습니다."

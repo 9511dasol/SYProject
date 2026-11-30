@@ -84,14 +84,18 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         } catch (err) {
           if (isAxiosError(err) && err.response?.status === 401) return null;
 
-          // 계정 잠금(429)의 안내문은 사용자가 조치할 수 있는 정보다 — 예전에는
-          // 일반 예외로 던져져 로그인 화면이 전부 "비밀번호 틀림"으로 안내했다.
-          if (isAxiosError(err) && err.response?.status === 429) {
-            const detail: unknown = (err.response.data as { detail?: unknown } | undefined)?.detail;
+          // 계정 잠금(429)과 접근 불가(403: 비활성 계정·기업 정지·체험 만료)의 안내문은
+          // 사용자가 조치할 수 있는 정보다 — 예전에는 일반 예외로 던져지거나 401 로 와서
+          // 로그인 화면이 전부 "비밀번호 틀림"으로 안내했다.
+          const status = isAxiosError(err) ? err.response?.status : undefined;
+          if (isAxiosError(err) && (status === 429 || status === 403)) {
+            const detail: unknown = (err.response?.data as { detail?: unknown } | undefined)?.detail;
             throw new LoginRejected(
               typeof detail === 'string'
                 ? detail
-                : '로그인 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요.',
+                : status === 429
+                  ? '로그인 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요.'
+                  : '로그인할 수 없는 계정입니다. 관리자에게 문의해 주세요.',
             );
           }
 
