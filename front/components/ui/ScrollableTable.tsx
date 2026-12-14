@@ -17,6 +17,11 @@ interface ScrollableTableProps {
    * 정하게 되므로 아예 끄는 편이 읽기 쉽다. 대신 스크롤 컨테이너의 테두리는 붙여 준다.
    */
   styled?: boolean;
+  /**
+   * 스크롤 영역의 이름. 주면 영역 자체가 키보드 포커스를 받는다(tabIndex 0 · role=region).
+   * 세로 높이를 묶어 표 안에서 스크롤하게 만든 경우에 준다.
+   */
+  label?: string;
 }
 
 /**
@@ -31,6 +36,7 @@ export default function ScrollableTable({
   className = '',
   hint,
   styled = true,
+  label,
 }: ScrollableTableProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [atStart, setAtStart] = useState(true);
@@ -77,7 +83,15 @@ export default function ScrollableTable({
 
       <div
         ref={ref}
-        className={`overflow-x-auto ${styled ? 'data-table' : 'rounded-xl border border-border'} ${className}`}
+        // label 이 있으면 키보드로 포커스해 방향키로 스크롤할 수 있는 이름 붙은 영역이 된다.
+        // 세로로도 스크롤되는 표(안에 포커스할 요소가 없는)는 이게 없으면 Safari 등에서
+        // 키보드만으로는 첫 화면 아래 행에 닿을 수 없다.
+        tabIndex={label ? 0 : undefined}
+        role={label ? 'region' : undefined}
+        aria-label={label}
+        className={`overflow-x-auto ${styled ? 'data-table' : 'rounded-xl border border-border'} ${
+          label ? 'focus:outline-none focus-visible:ring-2 focus-visible:ring-primary' : ''
+        } ${className}`}
       >
         {children}
       </div>

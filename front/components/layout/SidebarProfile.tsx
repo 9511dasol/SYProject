@@ -4,6 +4,8 @@ import { useState } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { signOut, useSession } from 'next-auth/react';
+import { clearCompare } from '@/lib/keywordCompareStorage';
+import { clearAttachment } from '@/lib/reportMailAttachment';
 
 /** 사이드바 하단 고정 프로필 영역 — 사용자 정보 표시 및 로그아웃 */
 export default function SidebarProfile() {
@@ -22,6 +24,10 @@ export default function SidebarProfile() {
   const handleLogout = async () => {
     if (loggingOut) return;
     setLoggingOut(true);
+    // 탭에 남겨 둔 키워드 비교 결과(광고 성과)를 지운다 — sessionStorage 는 로그아웃이
+    // 아니라 탭을 닫을 때 지워져, 같은 탭으로 들어온 다음 사람에게 남는다.
+    clearCompare();
+    clearAttachment();
     try {
       // 로그아웃하면 로그인 폼이 아니라 제품 소개 페이지로 나간다.
       await signOut({ callbackUrl: '/' });

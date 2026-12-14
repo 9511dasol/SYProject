@@ -1,8 +1,16 @@
 'use client';
 
-import { useCallback, useMemo, useRef, useState } from 'react'; // useRef는 EmailTagInput 내부에서 사용
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'; // useRef는 EmailTagInput 내부에서 사용
+import Link from 'next/link';
+import { useSession } from 'next-auth/react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { formatDateTime } from '@/lib/format';
+import { formatDateTime, formatNumber, formatWonCompact } from '@/lib/format';
+import {
+  clearAttachment,
+  peekAttachment,
+  subscribeAttachment,
+} from '@/lib/reportMailAttachment';
+import type { KeywordMailSection } from '@/types/keywordCompare';
 import { getPeriods } from '@/lib/marketingClient';
 import { getReportLogs, previewReportMail, sendReportMail } from '@/lib/reportMailClient';
 import type { PreviewReportResponse, ReportLog } from '@/lib/reportMailClient';
@@ -256,6 +264,68 @@ function LogTable({ logs }: { logs: ReportLog[] }) {
   );
 }
 
+// ── 함께 실리는 키워드 성과 요약 ──────────────────────────────────────────────
+
+/**
+ * '키워드 성과 비교'에서 넘겨받은 요약을 보여 주고 뺄 수 있게 한다.
+ *
+ * 무엇이 메일에 더 실리는지 발송 전에 눈으로 확인할 수 있어야 한다 — 특히 이 요약은
+ * DB 실적이 아니라 업로드한 파일 기준이라, 어느 파일인지 밝혀 둔다.
+ */
+function AttachedKeywordCard({
+  section,
+  onRemove,
+  disabled,
+}: {
+  section: KeywordMailSection;
+  onRemove: () => void;
+  disabled: boolean;
+}) {
+  const diff = section.total_curr_conv - section.total_prev_conv;
+  // 서버 스키마에 기본값(빈 목록)이 있어 생성 타입이 '없을 수 있음'으로 둔다
+  const names = [...(section.top_gains ?? []), ...(section.top_losses ?? [])].map((r) => r.keyword);
+  return (
+    <div className="rounded-xl border border-badge-info-bdr bg-badge-info-bg/60 px-4 py-3 space-y-1.5">
+      <div className="flex items-start gap-2">
+        <i className="bx bx-transfer-alt text-base text-badge-info-fg mt-0.5" aria-hidden />
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-semibold text-fg">키워드 성과 비교 요약이 함께 실립니다</p>
+          <p className="text-xs text-fg-muted break-all">
+            {section.source_file}
+            {section.sheet_name && ` · ${section.sheet_name}`}
+            {section.period && ` · ${section.period}`}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onRemove}
+          disabled={disabled}
+          className="shrink-0 inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-fg-muted
+            hover:bg-surface hover:text-fg transition-colors disabled:opacity-50"
+          aria-label="키워드 성과 비교 요약 빼기"
+        >
+          <i className="bx bx-x text-sm" aria-hidden />
+          빼기
+        </button>
+      </div>
+      <p className="text-xs text-fg-muted tabular-nums pl-6">
+        전환 {formatNumber(section.total_curr_conv)}건 (
+        {diff === 0 ? '변동 없음' : `${diff > 0 ? '▲' : '▼'} ${formatNumber(Math.abs(diff))}건`}) · 전환금액{' '}
+        {formatWonCompact(section.total_curr_amount)} · 증감 상위 키워드 {names.length}개
+        {names.length > 0 && (
+          <span className="text-fg-subtle"> — {names.slice(0, 4).join(', ')}{names.length > 4 ? ' 외' : ''}</span>
+        )}
+      </p>
+      <p className="text-[11px] text-fg-subtle pl-6">
+        업로드한 파일 기준이라 위 DB 실적과 집계가 다를 수 있습니다. 발송하면 이 요약은 자동으로 빠집니다 —{' '}
+        <Link href="/keyword-compare" className="underline hover:text-fg">
+          다른 시트로 바꾸기
+        </Link>
+      </p>
+    </div>
+  );
+}
+
 // ── 섹션 헤더 ─────────────────────────────────────────────────────────────────
 
 function SectionHeader({ step, title, description }: { step: string; title: string; description: string }) {
@@ -290,6 +360,29 @@ export default function ReportEmailClient() {
 
   /** 미리보기를 건너뛴 직접 발송의 확인 단계 */
   const [confirmSend, setConfirmSend] = useState(false);
+
+  // '키워드 성과 비교'에서 넘겨받은 요약. 저장한 사용자와 같을 때만 쓴다 — 탭 저장소는
+  // 로그아웃해도 남아, 같은 탭으로 들어온 다른 계정(다른 기업)의 메일에 섞일 수 있다.
+  const attachment = useSyncExternalStore(subscribeAttachment, peekAttachment, () => null);
+  const { data: session, status: sessionStatus } = useSession();
+  const sessionReady = sessionStatus !== 'loading';
+  const foreignAttachment =
+    attachment !== null && sessionReady && attachment.owner !== (session?.user?.id ?? '');
+  const keywordSection =
+    attachment !== null && sessionReady && !foreignAttachment ? attachment.section : null;
+  useEffect(() => {
+    if (foreignAttachment) clearAttachment();
+  }, [foreignAttachment]);
+  // 새로고침 직후 세션을 확인하는 잠깐 동안은 요약이 아직 빠져 있다 — 그 사이 미리보기·발송을
+  // 누르면 붙여 둔 요약 없이 나간다. 확인이 끝날 때까지 두 버튼을 잠근다.
+  const attachmentPending = attachment !== null && !sessionReady;
+
+  const removeAttachment = useCallback(() => {
+    clearAttachment();
+    // 미리보기는 요약을 넣어 만든 HTML 이다 — 빼면 버린다(그대로 두면 "이대로 발송"이
+    // 미리본 것과 다른 메일을 보낸다).
+    setPreview(null);
+  }, []);
 
   // DB 저장 기간 목록 (최신순 정렬)
   const { data: periods = [], isLoading: periodsLoading } = useQuery({
@@ -338,9 +431,11 @@ export default function ReportEmailClient() {
   // 발송 mutation
   const sendMutation = useMutation({
     mutationFn: sendReportMail,
-    onSuccess: (data) => {
+    onSuccess: (data, payload) => {
       setPreview(null);
       setConfirmSend(false);
+      // 실어 보낸 요약은 한 번 쓰고 뗀다 — 남겨 두면 다음 달 리포트에도 모르고 섞인다.
+      if (payload.keyword_section) clearAttachment();
       toast('success', data.message ?? '리포트 메일 발송이 시작되었습니다.');
       setTimeout(() => queryClient.invalidateQueries({ queryKey: queryKeys.reportLogs() }), 3000);
     },
@@ -360,8 +455,9 @@ export default function ReportEmailClient() {
       prev_year: prev.year,
       prev_month: prev.month,
       subject: subject.trim(),
+      keyword_section: keywordSection,
     });
-  }, [curr, prev, subject, previewMutation, toast]);
+  }, [curr, prev, subject, keywordSection, previewMutation, toast]);
 
   const runSend = useCallback(() => {
     if (!curr || !prev || recipients.length === 0) {
@@ -375,8 +471,9 @@ export default function ReportEmailClient() {
       prev_month: prev.month,
       recipients,
       subject: subject.trim(),
+      keyword_section: keywordSection,
     });
-  }, [curr, prev, recipients, subject, sendMutation, toast]);
+  }, [curr, prev, recipients, subject, keywordSection, sendMutation, toast]);
 
   // 미리보기를 거치지 않은 발송 — 검토되지 않은 AI 코멘트가 외부 수신자에게
   // 그대로 나가는 경로라 확인을 한 번 받는다. 보낸 메일은 회수할 수 없다.
@@ -462,6 +559,14 @@ export default function ReportEmailClient() {
                 />
               </div>
 
+              {keywordSection && (
+                <AttachedKeywordCard
+                  section={keywordSection}
+                  onRemove={removeAttachment}
+                  disabled={previewMutation.isPending || sendMutation.isPending}
+                />
+              )}
+
               {/* 수신자 — 태그 입력은 여러 요소로 이뤄져 있어 Input 프리미티브를 쓸 수 없다 */}
               <div className="space-y-1.5">
                 <span className="block text-xs font-semibold text-fg-muted">
@@ -506,7 +611,7 @@ export default function ReportEmailClient() {
                   <button
                     type="button"
                     onClick={handlePreview}
-                    disabled={previewMutation.isPending || sendMutation.isPending}
+                    disabled={previewMutation.isPending || sendMutation.isPending || attachmentPending}
                     className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold border border-border bg-surface text-fg hover:bg-surface-2 active:scale-[0.98] transition-all disabled:opacity-50 disabled:pointer-events-none"
                   >
                     {previewMutation.isPending ? (
@@ -523,7 +628,7 @@ export default function ReportEmailClient() {
                   </button>
                   <button
                     type="submit"
-                    disabled={sendMutation.isPending || recipients.length === 0}
+                    disabled={sendMutation.isPending || recipients.length === 0 || attachmentPending}
                     className="flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold bg-blue-600 text-white hover:bg-blue-700 active:scale-[0.98] transition-all disabled:opacity-50 disabled:pointer-events-none shadow-sm shadow-blue-600/20"
                   >
                     {sendMutation.isPending ? (
@@ -575,6 +680,7 @@ export default function ReportEmailClient() {
             <>
               수신자 <strong>{recipients.length}명</strong>에게{' '}
               {curr ? `${curr.year}년 ${curr.month}월` : ''} 리포트를 발송합니다.
+              {keywordSection && ' 키워드 성과 비교 요약이 함께 실립니다.'}
             </>
           }
           detail={

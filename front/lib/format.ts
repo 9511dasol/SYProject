@@ -116,6 +116,26 @@ export function formatCompact(value: number): string {
   return formatNumber(value);
 }
 
+/**
+ * 원화를 만·억 단위로 줄여 "4,078.8만원" · "1.2억원" · "8,500원"처럼 표기한다.
+ * `signed` 면 증감용으로 "+206.9만원" · "-3.1만원", 0 은 formatSigned 처럼 "−".
+ *
+ * formatCompact 는 단위 "원"이 없고 천 단위 구분도 없어("4078.8만") 같은 카드 안의
+ * "+2,069,000" 과 서식이 어긋났다. 금액은 이 함수 하나로 맞춘다.
+ * 경계값은 반올림 뒤 기준으로 단위를 올린다 — 9,999.96만은 "10,000만원"이 아니라 "1억원".
+ */
+export function formatWonCompact(value: number, { signed = false } = {}): string {
+  if (signed && value === 0) return '−';
+  const sign = value < 0 ? '-' : signed && value > 0 ? '+' : '';
+  const abs = Math.abs(value);
+  const oneDecimal = (n: number) => n.toLocaleString(LOCALE, { maximumFractionDigits: 1 });
+  let body: string;
+  if (abs >= 99_995_000) body = `${oneDecimal(abs / 100_000_000)}억원`;
+  else if (abs >= 9_999.5) body = `${oneDecimal(abs / 10_000)}만원`;
+  else body = `${Math.round(abs).toLocaleString(LOCALE)}원`;
+  return sign + body;
+}
+
 /** 증감값에 부호를 붙인다. 0은 기호(−)로 — 증감 없음과 실제 0을 구분한다 */
 export function formatSigned(value: number): string {
   if (value === 0) return '−';

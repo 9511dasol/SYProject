@@ -1,17 +1,38 @@
 'use client';
 
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useSession } from 'next-auth/react';
+import { useRouter } from 'next/navigation';
+import { useFeatureEnabled } from '@/hooks/useFeatureFlags';
+import { attachToMail } from '@/lib/reportMailAttachment';
+import { buildMailSection } from './keywordAggregate';
+import { triggerDownload } from '@/lib/api/download';
+import { safeFilename, toCsv } from '@/lib/csv';
+import {
+  clearCompare,
+  peekCompare,
+  saveCompare,
+  subscribeCompare,
+} from '@/lib/keywordCompareStorage';
 import { useFileDrop } from '@/hooks/useFileDrop';
 import {
-  formatCompact as fmtCompact,
   formatCount,
   formatNumber as fmt,
   formatPercentChange as pctChange,
   formatSigned as fmtDiff,
+  formatWon,
+  formatWonCompact,
 } from '@/lib/format';
+import ContributionChart from './ContributionChart';
 import { parseKeywordCompare } from '@/lib/keywordCompareClient';
 import ScrollableTable from '@/components/ui/ScrollableTable';
-import type { CompareResult, CompareRow, CompareSheet, RowStatus } from '@/types/keywordCompare';
+import type {
+  CompareResult,
+  CompareRow,
+  CompareSheet,
+  RowStatus,
+  SkippedSheet,
+} from '@/types/keywordCompare';
 
 // ── 상태 메타 ─────────────────────────────────────────────────────────────────
 
@@ -37,13 +58,28 @@ type SortKey =
 
 interface Filters {
   search: string;
+  /**
+   * 그래프에서 고른 키워드 — **정확히 같은** 키워드만 남긴다. 검색(부분 일치)에 넣으면
+   * '가방' 막대를 눌렀는데 '여성가방'·'가방끈'까지 섞여 막대와 다른 이야기를 했다.
+   */
+  keyword: string;
   status: RowStatus | 'all';
   device: string;
   campaignType: string;
   convType: string;
 }
 
-type Phase = 'idle' | 'loading' | 'error' | 'result';
+const EMPTY_FILTERS: Filters = {
+  search: '',
+  keyword: '',
+  status: 'all',
+  device: '',
+  campaignType: '',
+  convType: '',
+};
+
+/** 결과 화면 여부는 phase 가 아니라 탭 저장소에 결과가 있는지로 정한다 */
+type Phase = 'idle' | 'loading' | 'error';
 
 // ── 업로드 영역 ────────────────────────────────────────────────────────────────
 
@@ -123,6 +159,8 @@ function UploadZone({
           }}
         />
 
+        <FormatGuide />
+
         {/* 사용 안내 */}
         <ol className="mt-6 flex flex-wrap justify-center gap-x-6 gap-y-2 text-xs text-fg-subtle">
           {['Excel 파일 업로드', '시트별 자동 파싱', '증감 필터·정렬'].map((t, i) => (
@@ -136,6 +174,90 @@ function UploadZone({
         </ol>
       </div>
     </div>
+  );
+}
+
+// ── 양식 안내 ─────────────────────────────────────────────────────────────────
+
+/** 미니 표 한 줄 — 양식 안내의 열 이름을 엑셀처럼 보여 준다 */
+function GuideColumns({ cols }: { cols: string[] }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="text-[11px] border-collapse">
+        <tbody>
+          <tr>
+            {cols.map((c, i) => (
+              <td
+                key={c}
+                className={`border border-border px-1.5 py-1 whitespace-nowrap ${
+                  i < 4 ? 'bg-surface-2 text-fg-muted' : 'bg-primary-soft text-fg'
+                }`}
+              >
+                {c}
+              </td>
+            ))}
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/**
+ * "어떤 엑셀을 올려야 하나요?"에 대한 답.
+ *
+ * 예전 업로드 화면은 ".xlsx 형식 지원" 한 줄뿐이라 처음 쓰는 사람은 아무 엑셀이나
+ * 올렸다가 "'캠페인유형' 헤더를 찾을 수 없습니다"를 만났다. 서버 파서
+ * (keyword_compare_service)가 받는 두 양식을 그대로 적고, 그 양식으로 만든 샘플을
+ * 함께 준다 — 샘플은 실제 파서로 읽히는 것을 확인한 파일이다.
+ */
+function FormatGuide() {
+  return (
+    <details className="mt-4 rounded-xl border border-border bg-surface text-left group">
+      <summary className="flex items-center gap-2 cursor-pointer list-none px-4 py-3 text-sm font-medium text-fg-muted hover:text-fg">
+        <i className="bx bx-help-circle text-base" aria-hidden />
+        어떤 엑셀을 올려야 하나요?
+        <i className="bx bx-chevron-down ml-auto text-base transition-transform group-open:rotate-180" aria-hidden />
+      </summary>
+      <div className="px-4 pb-4 space-y-4 text-xs text-fg-muted leading-relaxed">
+        <p>
+          시트마다 <b className="text-fg">1행은 제목</b>, <b className="text-fg">2행은 열 이름</b>,
+          3행부터 데이터입니다. 2행 첫 칸은 반드시 <b className="text-fg">캠페인유형</b>이어야 합니다
+          (A열을 비워 두고 B열부터 시작해도 됩니다).
+        </p>
+
+        <div className="space-y-1.5">
+          <p className="font-semibold text-fg">① 기간별 시트 (권장)</p>
+          <p>
+            한 시트에 한 기간을 담고, 기간마다 시트를 나눕니다. 1행 제목에 기간을{' '}
+            <code className="rounded bg-surface-2 px-1">(2026.11.01.~2026.11.30.)</code> 처럼
+            괄호로 적어야 날짜 순서대로 이전·이번을 맞춰 비교합니다.
+          </p>
+          <GuideColumns cols={['캠페인유형', '기기', '키워드', '전환유형', '전환수', '전환매출액']} />
+        </div>
+
+        <div className="space-y-1.5">
+          <p className="font-semibold text-fg">② 이미 비교된 시트</p>
+          <p>이번·이전 값과 증감이 한 시트에 나란히 있는 경우입니다.</p>
+          <GuideColumns
+            cols={[
+              '캠페인유형', '기기', '키워드', '전환유형',
+              '이번 전환수', '이번 매출', '이전 전환수', '이전 매출', '전환수 증감', '매출 증감',
+            ]}
+          />
+        </div>
+
+        <a
+          href="/samples/keyword-compare-sample.xlsx"
+          download="키워드성과비교_샘플.xlsx"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-3 py-1.5
+            font-semibold text-fg hover:bg-surface-3 transition-colors"
+        >
+          <i className="bx bx-download text-sm" aria-hidden />
+          ① 양식 샘플 받기 (.xlsx)
+        </a>
+      </div>
+    </details>
   );
 }
 
@@ -177,63 +299,103 @@ function ErrorState({ message, onRetry }: { message: string; onRetry: () => void
 
 // ── 요약 카드 ─────────────────────────────────────────────────────────────────
 
+/**
+ * 증감 한 줄 — "▲ 206.9만원 (+5.3%)". 화살표·부호가 방향을 말해 색만으로 읽지 않는다.
+ * 이전 값이 0 이라 증감률을 낼 수 없으면 비율은 생략한다.
+ */
+function DeltaLine({ diff, pct, text }: { diff: number; pct: string | null; text: string }) {
+  if (diff === 0) {
+    return <span className="text-sm font-semibold text-fg-subtle">변동 없음</span>;
+  }
+  const up = diff > 0;
+  return (
+    <span
+      className={`text-sm font-semibold tabular-nums ${
+        up ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'
+      }`}
+    >
+      {up ? '▲' : '▼'} {text}
+      {/* 투명도를 주면 흰 바탕 대비가 3.8:1 로 떨어져 본문 글자 기준(4.5:1)에 못 미친다 */}
+      {pct && <span className="ml-1 font-medium">({pct})</span>}
+    </span>
+  );
+}
+
+/**
+ * 핵심 숫자 카드. 예전에는 이번·이전·증감을 같은 작은 글씨로 세 줄 나열해 "그래서
+ * 이번 달이 얼마인가"가 한눈에 안 들어왔다. 이번 값을 크게, 증감을 그 아래, 이전 값은
+ * 참고로 맨 아래에 둔다.
+ */
+function KpiCard({
+  label,
+  value,
+  exact,
+  delta,
+  prev,
+}: {
+  label: string;
+  value: string;
+  /** 줄인 표기(만·억)일 때 마우스를 올리면 볼 정확한 값 */
+  exact?: string;
+  delta: React.ReactNode;
+  prev: string;
+}) {
+  return (
+    <div className="rounded-2xl border border-border bg-surface p-4 shadow-sm flex flex-col">
+      <p className="text-xs font-semibold text-fg-muted">{label}</p>
+      <p className="mt-2 text-2xl font-bold text-fg tabular-nums" title={exact}>
+        {value}
+      </p>
+      <div className="mt-1">{delta}</div>
+      <p className="mt-auto pt-2 text-xs text-fg-subtle tabular-nums">이전 기간 {prev}</p>
+    </div>
+  );
+}
+
 function SummaryCards({ sheet }: { sheet: CompareSheet }) {
   const { summary } = sheet;
   const convPct = pctChange(summary.total_curr_conv, summary.total_prev_conv);
   const amtPct = pctChange(summary.total_curr_amount, summary.total_prev_amount);
-
-  const convUp = summary.diff_conv > 0;
-  const amtUp = summary.diff_amount > 0;
+  const keywordTotal =
+    summary.count_up + summary.count_down + summary.count_new + summary.count_gone + summary.count_same;
 
   return (
     <div className="grid sm:grid-cols-3 gap-3">
-      {/* 전환수 */}
-      <div className="rounded-2xl border border-border bg-surface-2 p-4 shadow-sm">
-        <p className="text-xs font-semibold text-fg-muted uppercase tracking-wider mb-3">전환수</p>
-        <div className="space-y-1.5">
-          <div className="flex justify-between text-sm">
-            <span className="text-fg-subtle">이번</span>
-            <span className="font-semibold text-fg">{fmt(summary.total_curr_conv)}</span>
-          </div>
-          <div className="flex justify-between text-sm">
-            <span className="text-fg-subtle">이전</span>
-            <span className="text-fg-muted">{fmt(summary.total_prev_conv)}</span>
-          </div>
-          <div className="pt-1.5 mt-1.5 border-t border-border flex justify-between items-center">
-            <span className="text-xs text-fg-subtle">증감</span>
-            <span className={`text-sm font-bold ${convUp ? 'text-emerald-600' : summary.diff_conv < 0 ? 'text-rose-600' : 'text-fg-subtle'}`}>
-              {fmtDiff(summary.diff_conv)}
-              {convPct && <span className="ml-1 text-xs font-medium opacity-70">({convPct})</span>}
-            </span>
-          </div>
-        </div>
-      </div>
+      <KpiCard
+        label="전환수"
+        value={`${fmt(summary.total_curr_conv)}건`}
+        delta={
+          <DeltaLine
+            diff={summary.diff_conv}
+            pct={convPct}
+            text={`${fmt(Math.abs(summary.diff_conv))}건`}
+          />
+        }
+        prev={`${fmt(summary.total_prev_conv)}건`}
+      />
 
-      {/* 전환금액 */}
-      <div className="rounded-2xl border border-border bg-surface-2 p-4 shadow-sm">
-        <p className="text-xs font-semibold text-fg-muted uppercase tracking-wider mb-3">전환금액</p>
-        <div className="space-y-1.5">
-          <div className="flex justify-between text-sm">
-            <span className="text-fg-subtle">이번</span>
-            <span className="font-semibold text-fg">{fmtCompact(summary.total_curr_amount)}</span>
-          </div>
-          <div className="flex justify-between text-sm">
-            <span className="text-fg-subtle">이전</span>
-            <span className="text-fg-muted">{fmtCompact(summary.total_prev_amount)}</span>
-          </div>
-          <div className="pt-1.5 mt-1.5 border-t border-border flex justify-between items-center">
-            <span className="text-xs text-fg-subtle">증감</span>
-            <span className={`text-sm font-bold ${amtUp ? 'text-emerald-600' : summary.diff_amount < 0 ? 'text-rose-600' : 'text-fg-subtle'}`}>
-              {fmtDiff(summary.diff_amount)}
-              {amtPct && <span className="ml-1 text-xs font-medium opacity-70">({amtPct})</span>}
-            </span>
-          </div>
-        </div>
-      </div>
+      {/* 금액은 카드 전체를 만·억 표기 하나로 — 예전엔 "4078.8만" 옆에 "+2,069,000" 이 섞였다 */}
+      <KpiCard
+        label="전환금액"
+        value={formatWonCompact(summary.total_curr_amount)}
+        exact={formatWon(summary.total_curr_amount)}
+        delta={
+          <DeltaLine
+            diff={summary.diff_amount}
+            pct={amtPct}
+            text={formatWonCompact(Math.abs(summary.diff_amount))}
+          />
+        }
+        prev={formatWonCompact(summary.total_prev_amount)}
+      />
 
       {/* 상태 분포 */}
-      <div className="rounded-2xl border border-border bg-surface-2 p-4 shadow-sm">
-        <p className="text-xs font-semibold text-fg-muted uppercase tracking-wider mb-3">상태 분포</p>
+      <div className="rounded-2xl border border-border bg-surface p-4 shadow-sm">
+        <p className="text-xs font-semibold text-fg-muted">키워드 상태</p>
+        <p className="mt-2 mb-2 text-2xl font-bold text-fg tabular-nums">
+          {formatCount(keywordTotal)}
+          <span className="ml-1 text-sm font-medium text-fg-muted">행</span>
+        </p>
         <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
           {(
             [
@@ -325,6 +487,39 @@ function DeclineBanner({
   );
 }
 
+// ── 건너뛴 시트 안내 ──────────────────────────────────────────────────────────
+
+/**
+ * 서버가 분석하지 못하고 건너뛴 시트를 알려 준다.
+ *
+ * 전부 건너뛰면 서버가 422 로 사유를 돌려주지만, **일부만** 건너뛰면 결과 화면이
+ * 정상으로 떠서 사용자는 시트가 빠진 줄도 모른다(예전에는 응답에 사유가 실려 와도
+ * 버렸다). 시트 탭 바로 위에 두어 "왜 이 시트가 탭에 없지?"의 답이 옆에 있게 한다.
+ */
+function SkippedSheetsNotice({ skipped }: { skipped: SkippedSheet[] }) {
+  if (skipped.length === 0) return null;
+
+  return (
+    <div
+      role="status"
+      className="rounded-2xl border border-badge-amber-bdr bg-badge-amber-bg px-4 py-3 text-badge-amber-fg"
+    >
+      <p className="text-sm font-semibold flex items-center gap-2">
+        <i className="bx bx-info-circle text-base" aria-hidden />
+        분석하지 못한 시트 {skipped.length}개는 결과에서 빠졌습니다
+      </p>
+      <ul className="mt-1.5 space-y-0.5 text-xs">
+        {skipped.map((s, i) => (
+          <li key={`${s.name}-${i}`}>
+            <span className="font-medium">{s.name}</span>
+            <span className="opacity-80"> — {s.reason}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 // ── 필터 바 ───────────────────────────────────────────────────────────────────
 
 const STATUS_FILTERS: { value: RowStatus | 'all'; label: string }[] = [
@@ -364,12 +559,13 @@ function FilterBar({
       </div>
 
       {/* 상태 필터 */}
-      <div className="flex gap-1 p-1 bg-surface-2 rounded-lg">
+      {/* 좁은 화면에서 버튼이 '전/체'처럼 글자마다 꺾였다 — 꺾지 말고 옆으로 밀게 한다 */}
+      <div className="flex gap-1 p-1 bg-surface-2 rounded-lg max-w-full overflow-x-auto">
         {STATUS_FILTERS.map(({ value, label }) => (
           <button
             key={value}
             onClick={() => onChange({ status: value })}
-            className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors
+            className={`shrink-0 whitespace-nowrap px-2.5 py-1 rounded-md text-xs font-medium transition-colors
               ${filters.status === value
                 ? 'bg-surface-3 text-fg shadow-sm'
                 : 'text-fg-muted hover:text-fg'}`}
@@ -534,23 +730,26 @@ function CompareTable({
               <p className="text-xs text-fg-subtle">
                 {row.campaign_type} · {row.device} · {row.conv_type}
               </p>
-              <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
+              {/* 레이블 칸은 글자만큼만 — 반반으로 나누면 금액 줄이 절반 폭에서 꺾였다 */}
+              <div className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
+                {/* 이전 → 이번 순서다. 예전엔 '이번 → 이전'이라 화살표가 시간을 거꾸로 가리켜
+                    25→34 가 "늘었다"로 읽혔다(실제로는 34에서 25로 줄었다). */}
                 <span className="text-fg-subtle">전환수</span>
                 <span className="text-right">
-                  <span className="text-fg font-medium">{fmt(row.curr_conv)}</span>
-                  <span className="text-fg-subtle mx-1">→</span>
                   <span className="text-fg-muted">{fmt(row.prev_conv)}</span>
+                  <span className="text-fg-subtle mx-1">→</span>
+                  <span className="text-fg font-medium">{fmt(row.curr_conv)}</span>
                   <span className={`ml-1.5 font-semibold ${STATUS_META[row.status].textCls}`}>
                     {fmtDiff(row.diff_conv)}
                   </span>
                 </span>
                 <span className="text-fg-subtle">금액</span>
                 <span className="text-right">
-                  <span className="text-fg font-medium">{fmtCompact(row.curr_amount)}</span>
+                  <span className="text-fg-muted">{formatWonCompact(row.prev_amount)}</span>
                   <span className="text-fg-subtle mx-1">→</span>
-                  <span className="text-fg-muted">{fmtCompact(row.prev_amount)}</span>
+                  <span className="text-fg font-medium">{formatWonCompact(row.curr_amount)}</span>
                   <span className={`ml-1.5 font-semibold ${STATUS_META[row.status].textCls}`}>
-                    {fmtDiff(row.diff_amount)}
+                    {formatWonCompact(row.diff_amount, { signed: true })}
                   </span>
                 </span>
               </div>
@@ -565,9 +764,20 @@ function CompareTable({
       */}
       <div className="hidden sm:block">
         {/* styled={false} — 이 표는 thead·tbody 배경과 셀 색을 스스로 다 정한다 */}
-        <ScrollableTable styled={false} hint="옆으로 밀어서 나머지 지표를 볼 수 있어요">
+        {/*
+          세로 높이를 화면의 75% 로 묶고 머리글을 붙박는다. 300행을 내리다 보면 어느 열이
+          '이번'이고 어느 열이 '이전'인지 잊는다. 가로 스크롤 컨테이너 안에서는 sticky 가
+          페이지 스크롤에 붙지 않으므로(가장 가까운 스크롤 상자 기준이다) 표 자체가
+          세로로도 스크롤되게 한다.
+        */}
+        <ScrollableTable
+          styled={false}
+          className="max-h-[75vh] overflow-y-auto"
+          label="키워드 비교 표 (방향키로 스크롤)"
+          hint="옆으로 밀어서 나머지 지표를 볼 수 있어요"
+        >
           <table className="w-full min-w-215 border-collapse text-xs">
-        <thead className="bg-surface-2 border-b border-border">
+        <thead className="sticky top-0 z-10 bg-surface-2 shadow-[0_1px_0_var(--border)]">
           <tr>
             <th className="px-3 py-2.5 text-left text-xs font-semibold text-fg-muted uppercase tracking-wide w-16">구분</th>
             <ThCell label="캠페인유형" />
@@ -588,15 +798,17 @@ function CompareTable({
             return (
               <tr key={keyOf(row)} className="hover:bg-surface-2/60 transition-colors">
                 <td className="px-3 py-2.5">
-                  <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px] font-semibold ${m.badgeCls}`}>
+                  {/* nowrap — 'w-16' 칸에서 '감소'가 '감/소' 두 줄로 꺾였다 */}
+                  <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px] font-semibold whitespace-nowrap ${m.badgeCls}`}>
                     <i className={`bx ${m.icon} text-xs`} />
                     {m.label}
                   </span>
                 </td>
                 <td className="px-3 py-2.5 text-fg-muted max-w-35 truncate">{row.campaign_type}</td>
                 <td className="px-3 py-2.5 font-medium text-fg">{row.keyword}</td>
-                <td className="px-3 py-2.5 text-fg-muted">{row.device}</td>
-                <td className="px-3 py-2.5 text-fg-muted">{row.conv_type}</td>
+                {/* nowrap — '모바일'이 '모바/일'로 꺾였다 */}
+                <td className="px-3 py-2.5 text-fg-muted whitespace-nowrap">{row.device}</td>
+                <td className="px-3 py-2.5 text-fg-muted whitespace-nowrap">{row.conv_type}</td>
                 <td className="px-3 py-2.5 text-right tabular-nums text-fg font-medium">{fmt(row.curr_conv)}</td>
                 <td className="px-3 py-2.5 text-right tabular-nums text-fg-subtle">{fmt(row.prev_conv)}</td>
                 <DiffCell value={row.diff_conv} bold />
@@ -619,21 +831,61 @@ function CompareTable({
 /** 한 번에 그릴 행 수 — 수천 행을 한꺼번에 DOM 에 올리지 않기 위한 상한. */
 const ROWS_PER_PAGE = 300;
 
+const CSV_HEADER = [
+  '구분', '캠페인유형', '키워드', '기기', '전환유형',
+  '이번 전환수', '이전 전환수', '전환수 증감',
+  '이번 전환금액', '이전 전환금액', '전환금액 증감',
+];
+
+/**
+ * 지금 보고 있는 행(필터·정렬 그대로)을 CSV 로 내려받는다.
+ * 화면은 300건씩 나눠 그리지만 파일에는 걸러진 **전부**가 들어간다 — 화면 그대로가
+ * 아니라 "지금 조건의 데이터"를 넘기는 것이 내보내기의 목적이다.
+ */
+function downloadCsv(rows: CompareRow[], sourceFile: string, sheetName: string) {
+  const csv = toCsv(
+    CSV_HEADER,
+    rows.map((r) => [
+      STATUS_META[r.status].label, r.campaign_type, r.keyword, r.device, r.conv_type,
+      r.curr_conv, r.prev_conv, r.diff_conv,
+      r.curr_amount, r.prev_amount, r.diff_amount,
+    ]),
+  );
+  const stem = sourceFile.replace(/\.[^.]+$/, '');
+  triggerDownload(
+    new Blob([csv], { type: 'text/csv;charset=utf-8' }),
+    `${safeFilename(`키워드성과비교_${stem}_${sheetName}`)}.csv`,
+  );
+}
+
+/** epoch ms → "12월 6일 14:20" */
+function analyzedAt(ms: number): string {
+  const d = new Date(ms);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${d.getMonth() + 1}월 ${d.getDate()}일 ${hh}:${mm}`;
+}
+
 function ResultView({
   result,
+  fileName,
+  savedAt,
+  notPersisted,
+  ownerId,
   onReset,
 }: {
   result: CompareResult;
+  /** 지금 사용자 — 메일로 넘기는 요약에 소유자로 적는다 */
+  ownerId: string;
+  /** 분석한 원본 파일 이름 — 어떤 파일의 결과인지 화면에 밝힌다 */
+  fileName: string;
+  savedAt: number;
+  /** 결과가 커서 탭 저장소에 넣지 못했으면 true — 새로고침하면 사라진다고 알린다 */
+  notPersisted: boolean;
   onReset: () => void;
 }) {
   const [activeIdx, setActiveIdx] = useState(0);
-  const [filters, setFilters] = useState<Filters>({
-    search: '',
-    status: 'all',
-    device: '',
-    campaignType: '',
-    convType: '',
-  });
+  const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
   // 기본은 전환 증감 오름차순 — 가장 많이 빠진 키워드가 맨 위로 온다.
   // 예전 기본값(내림차순)은 손봐야 할 키워드를 표 맨 아래로 밀어냈다.
   const [sort, setSort] = useState<{ key: SortKey; dir: 'asc' | 'desc' }>({
@@ -642,6 +894,15 @@ function ResultView({
   });
 
   const sheet = result.sheets[activeIdx];
+
+  // 리포트 메일로 넘기기 — 이 결과는 서버에 없으므로 요약을 만들어 탭 저장소로 넘기고
+  // 메일 화면으로 간다. 메일 기능이 꺼진 기업에는 버튼을 보이지 않는다.
+  const router = useRouter();
+  const mailEnabled = useFeatureEnabled('is_report_email_enabled');
+  const sendToMail = useCallback(() => {
+    attachToMail(ownerId, buildMailSection(sheet, fileName));
+    router.push('/report-email');
+  }, [ownerId, sheet, fileName, router]);
 
   const handleFilterChange = useCallback((partial: Partial<Filters>) => {
     setFilters((prev) => ({ ...prev, ...partial }));
@@ -663,9 +924,33 @@ function ResultView({
     return (row: CompareRow) => keys.get(row) ?? rowKey(row, -1);
   }, [sheet]);
 
+  // 그래프는 캠페인·기기·전환유형 필터만 따른다. 검색·상태 필터까지 따르면 '감소'만
+  // 보는 순간 증가 쪽이 비고, 막대를 눌러 검색하면 그래프가 그 키워드 하나로 줄어든다.
+  const chartRows = useMemo(
+    () =>
+      sheet.rows.filter(
+        (r) =>
+          (!filters.device || r.device === filters.device) &&
+          (!filters.campaignType || r.campaign_type === filters.campaignType) &&
+          (!filters.convType || r.conv_type === filters.convType),
+      ),
+    [sheet, filters.device, filters.campaignType, filters.convType],
+  );
+  const chartFiltered = Boolean(filters.device || filters.campaignType || filters.convType);
+
+  const tableTopRef = useRef<HTMLDivElement>(null);
+  const pickKeyword = useCallback((keyword: string) => {
+    // 검색어는 비운다 — 남아 있으면 고른 키워드와 겹쳐 0건이 될 수 있다.
+    setFilters((prev) => ({ ...prev, keyword, search: '', status: 'all' }));
+    tableTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, []);
+
   const filteredRows = useMemo(() => {
     let rows = sheet.rows.slice();
 
+    if (filters.keyword) {
+      rows = rows.filter((r) => r.keyword === filters.keyword);
+    }
     if (filters.search) {
       const q = filters.search.toLowerCase();
       rows = rows.filter((r) => r.keyword.toLowerCase().includes(q));
@@ -726,18 +1011,46 @@ function ResultView({
           {sheet.period && (
             <p className="text-sm text-fg-muted mt-0.5">{sheet.period}</p>
           )}
+          {/* 새로고침해도 결과가 남으므로 "어느 파일의 언제 결과인지"를 밝혀 둔다 */}
+          <p className="mt-1 flex items-center gap-1.5 text-xs text-fg-subtle flex-wrap">
+            <i className="bx bx-file text-sm" aria-hidden />
+            <span className="font-medium text-fg-muted break-all">{fileName}</span>
+            <span>· {analyzedAt(savedAt)} 분석</span>
+            <span className={notPersisted ? 'text-badge-amber-fg' : undefined}>
+              ·{' '}
+              {notPersisted
+                ? '결과가 커서 새로고침하면 다시 올려야 합니다'
+                : '이 탭을 닫기 전까지 새로고침해도 유지됩니다'}
+            </span>
+          </p>
         </div>
-        <button
-          onClick={onReset}
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-sm font-medium
-            border border-border bg-surface-2 text-fg-muted
-            hover:bg-surface-3 hover:border-border
-            transition-colors shadow-sm"
-        >
-          <i className="bx bx-upload" />
-          새 파일 업로드
-        </button>
+        <div className="flex items-center gap-2 flex-wrap">
+          {mailEnabled && (
+            <button
+              type="button"
+              onClick={sendToMail}
+              title="지금 시트의 합계와 증감 상위 키워드를 리포트 메일에 함께 싣습니다 (메일 화면에서 미리보기 후 발송)"
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-sm font-semibold
+                bg-blue-600 text-white hover:bg-blue-700 transition-colors shadow-sm"
+            >
+              <i className="bx bx-mail-send" aria-hidden />
+              리포트 메일에 넣기
+            </button>
+          )}
+          <button
+            onClick={onReset}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-sm font-medium
+              border border-border bg-surface-2 text-fg-muted
+              hover:bg-surface-3 hover:border-border
+              transition-colors shadow-sm"
+          >
+            <i className="bx bx-upload" />
+            새 파일 업로드
+          </button>
+        </div>
       </div>
+
+      <SkippedSheetsNotice skipped={result.skipped_sheets} />
 
       {/* 시트 탭 */}
       {result.sheets.length > 1 && (
@@ -745,7 +1058,7 @@ function ResultView({
           {result.sheets.map((s, i) => (
             <button
               key={s.name}
-              onClick={() => { setActiveIdx(i); setFilters({ search: '', status: 'all', device: '', campaignType: '', convType: '' }); }}
+              onClick={() => { setActiveIdx(i); setFilters(EMPTY_FILTERS); }}
               className={`px-4 py-1.5 rounded-lg text-sm font-medium transition-all
                 ${activeIdx === i
                   ? 'bg-surface-3 text-fg shadow-sm'
@@ -761,7 +1074,8 @@ function ResultView({
       <DeclineBanner
         sheet={sheet}
         onShowDeclines={() => {
-          handleFilterChange({ status: 'down' });
+          // 그래프에서 고른 키워드가 남아 있으면 '감소분'이 그 키워드 하나로 줄어든다
+          handleFilterChange({ status: 'down', keyword: '' });
           setSort({ key: 'diff_conv', dir: 'asc' });
         }}
       />
@@ -769,28 +1083,57 @@ function ResultView({
       {/* 요약 카드 */}
       <SummaryCards sheet={sheet} />
 
-      {/* 필터 바 */}
-      <div className="rounded-2xl border border-border bg-surface shadow-sm p-4">
+      {/* 증감 상위 키워드 — 숫자 다음, 표 전에 "무엇이 움직였나"를 그림으로 */}
+      <ContributionChart rows={chartRows} filtered={chartFiltered} onPick={pickKeyword} />
+
+      {/* 필터 바 — 그래프에서 키워드를 고르면 여기로 내려온다 */}
+      <div ref={tableTopRef} className="scroll-mt-20 rounded-2xl border border-border bg-surface shadow-sm p-4">
         <FilterBar sheet={sheet} filters={filters} onChange={handleFilterChange} />
       </div>
 
-      {/* 결과 카운트 */}
-      <div className="flex items-center gap-2">
+      {/* 결과 카운트 · 내려받기 */}
+      <div className="flex items-center gap-2 flex-wrap">
         <span className="text-xs text-fg-muted">
           총 <span className="font-semibold text-fg">{formatCount(filteredRows.length)}</span>건
           {filteredRows.length !== sheet.rows.length && (
             <span className="ml-1 text-fg-subtle">(전체 {sheet.rows.length}건 중)</span>
           )}
         </span>
-        {(filters.search || filters.status !== 'all' || filters.device || filters.campaignType || filters.convType) && (
+        {/* 그래프에서 고른 키워드는 필터 바에 칸이 없다 — 여기서 보여 주고 지울 수 있게 */}
+        {filters.keyword && (
+          <span className="inline-flex items-center gap-1 rounded-full border border-border bg-surface-2 pl-2.5 pr-1 py-0.5 text-xs text-fg">
+            키워드: <span className="font-semibold">{filters.keyword}</span>
+            <button
+              type="button"
+              onClick={() => handleFilterChange({ keyword: '' })}
+              aria-label={`'${filters.keyword}' 키워드 선택 해제`}
+              className="inline-flex items-center justify-center w-5 h-5 rounded-full text-fg-muted hover:bg-surface-3 hover:text-fg"
+            >
+              <i className="bx bx-x" aria-hidden />
+            </button>
+          </span>
+        )}
+        {(filters.search || filters.keyword || filters.status !== 'all' || filters.device || filters.campaignType || filters.convType) && (
           <button
-            onClick={() => setFilters({ search: '', status: 'all', device: '', campaignType: '', convType: '' })}
+            onClick={() => setFilters(EMPTY_FILTERS)}
             className="inline-flex items-center gap-1 text-xs text-blue-600 hover:text-blue-700"
           >
             <i className="bx bx-x" />
             필터 초기화
           </button>
         )}
+        <button
+          type="button"
+          onClick={() => downloadCsv(filteredRows, fileName, sheet.name)}
+          disabled={filteredRows.length === 0}
+          className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-1.5
+            text-xs font-semibold text-fg-muted hover:bg-surface-2 hover:text-fg transition-colors
+            disabled:opacity-50 disabled:pointer-events-none"
+          title="지금 필터·정렬 그대로, 화면에 다 그리지 않은 행까지 모두 담깁니다 (Excel에서 열림)"
+        >
+          <i className="bx bx-download text-sm" aria-hidden />
+          CSV 내려받기 ({formatCount(filteredRows.length)}건)
+        </button>
       </div>
 
       {/* 비교 테이블 */}
@@ -818,9 +1161,26 @@ function ResultView({
 
 export default function FileCompareClient() {
   const [phase, setPhase] = useState<Phase>('idle');
-  const [result, setResult] = useState<CompareResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // 결과의 출처는 탭 저장소 하나다. 새로고침해도 같은 값이 되살아나고, 서버 렌더에는
+  // 저장소가 없으므로 서버 스냅샷은 null 이다(hydration 이 어긋나지 않는다).
+  const stored = useSyncExternalStore(subscribeCompare, peekCompare, () => null);
+
+  // 탭 저장소는 로그아웃해도 남는다 — 같은 탭에 다른 계정(다른 기업)이 들어오면 앞
+  // 사람의 광고 성과가 보이게 된다. 저장한 사용자와 지금 사용자가 같을 때만 꺼낸다.
+  const { data: session, status: sessionStatus } = useSession();
+  const ownerId = session?.user?.id ?? '';
+  const sessionReady = sessionStatus !== 'loading';
+  const foreign = stored !== null && sessionReady && stored.owner !== ownerId;
+  const mine = stored !== null && sessionReady && !foreign ? stored : null;
+
+  // 남의 결과는 보여 주지 않는 데서 그치지 않고 저장소에서도 지운다(외부 저장소 동기화라
+  // effect 가 맞는 자리다 — 렌더 중에 지우면 구독자에게 렌더 도중 알림이 간다).
+  useEffect(() => {
+    if (foreign) clearCompare();
+  }, [foreign]);
 
   const handleFile = useCallback(async (file: File) => {
     // .xls 는 서버가 파싱하지 못한다. 예전 정규식(`xlsx?`)은 이걸 통과시켜서
@@ -836,26 +1196,44 @@ export default function FileCompareClient() {
     setError(null);
     try {
       const data = await parseKeywordCompare(file);
-      setResult(data);
-      setPhase('result');
+      saveCompare(ownerId, file.name, data);
+      setPhase('idle');
     } catch (err) {
       setError(err instanceof Error ? err.message : '파일 파싱에 실패했습니다.');
       setPhase('error');
     }
-  }, []);
+  }, [ownerId]);
 
   const onFiles = useCallback((files: File[]) => handleFile(files[0]), [handleFile]);
   const { isDragging, handlers: dropHandlers } = useFileDrop(onFiles);
 
   const handleReset = useCallback(() => {
+    // '새 파일 업로드'는 지난 결과를 버리겠다는 뜻이다 — 저장소에서도 지운다.
+    // 오류 화면의 '다시 시도'도 여기로 오는데, 그땐 지울 결과가 이미 없다.
+    clearCompare();
     setPhase('idle');
-    setResult(null);
     setError(null);
   }, []);
 
   if (phase === 'loading') return <LoadingState />;
   if (phase === 'error') return <ErrorState message={error ?? '알 수 없는 오류'} onRetry={handleReset} />;
-  if (phase === 'result' && result) return <ResultView result={result} onReset={handleReset} />;
+  // 세션을 확인하기 전에는 업로드 화면도 그리지 않는다 — 결과가 있는 사용자에게
+  // 업로드 화면이 번쩍였다가 결과로 바뀌는 일을 막는다.
+  if (stored && !sessionReady) return <LoadingState />;
+  if (mine) {
+    return (
+      <ResultView
+        // 새 파일을 분석하면 시트 탭·필터·정렬을 처음부터 — 지난 파일의 상태가 남지 않게
+        key={mine.savedAt}
+        result={mine.result}
+        fileName={mine.fileName}
+        savedAt={mine.savedAt}
+        notPersisted={!mine.persisted}
+        ownerId={ownerId}
+        onReset={handleReset}
+      />
+    );
+  }
 
   return (
     <UploadZone
