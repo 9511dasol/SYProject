@@ -143,6 +143,73 @@
     </div>
   </div>
 
+  {# 키워드 성과 비교 — 사용자가 '키워드 성과 비교' 화면에서 직접 실은 경우에만.
+     위 실적은 DB 집계이고 이 구역은 업로드한 파일 기준이라, 출처를 밝혀 섞어 읽지 않게 한다. #}
+  {% if kw %}
+  <div class="section">
+    <h2>키워드 성과 비교</h2>
+    <p class="rank-note">
+      {% if kw.period %}{{ kw.period }} · {% endif %}업로드한 파일 <strong>{{ kw.source_file }}</strong>{% if kw.sheet_name %}의 &lsquo;{{ kw.sheet_name }}&rsquo; 시트{% endif %} 기준입니다.
+      위 실적(광고 데이터 DB)과 집계 기준이 다를 수 있습니다.
+    </p>
+    <div class="kpi-grid" style="grid-template-columns: repeat(2, 1fr); margin-bottom: 14px;">
+      <div class="kpi-card">
+        <div class="label">전환수</div>
+        <div class="value">{{ num(kw.total_curr_conv) }}건</div>
+        <div class="change {% if kw.diff_conv > 0 %}up{% elif kw.diff_conv < 0 %}down{% else %}flat{% endif %}">
+          {% if kw.diff_conv > 0 %}▲{% elif kw.diff_conv < 0 %}▼{% endif %} {% if kw.diff_conv %}{{ num(kw.diff_conv | abs) }}건{% else %}변동 없음{% endif %}
+        </div>
+        <div class="trend">이전 {{ num(kw.total_prev_conv) }}건</div>
+      </div>
+      <div class="kpi-card">
+        <div class="label">전환금액</div>
+        <div class="value">{{ num(kw.total_curr_amount) }}원</div>
+        <div class="change {% if kw.diff_amount > 0 %}up{% elif kw.diff_amount < 0 %}down{% else %}flat{% endif %}">
+          {% if kw.diff_amount > 0 %}▲{% elif kw.diff_amount < 0 %}▼{% endif %} {% if kw.diff_amount %}{{ num(kw.diff_amount | abs) }}원{% else %}변동 없음{% endif %}
+        </div>
+        <div class="trend">이전 {{ num(kw.total_prev_amount) }}원</div>
+      </div>
+    </div>
+    <p class="rank-note" style="margin-bottom: 12px;">
+      전환 증가 {{ kw.count_up }} · 감소 {{ kw.count_down }} · 신규 {{ kw.count_new }} · 소멸 {{ kw.count_gone }}
+    </p>
+    {% if kw.top_gains or kw.top_losses %}
+    <table>
+      <thead>
+        <tr>
+          <th>키워드</th>
+          <th style="text-align:right">이전 → 이번 전환</th>
+          <th style="text-align:right">전환 증감</th>
+          <th style="text-align:right">금액 증감</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in kw.top_gains %}
+        <tr>
+          <td><strong>{{ row.keyword }}</strong></td>
+          <td class="num muted">{{ num(row.prev_conv) }} → {{ num(row.curr_conv) }}</td>
+          <td class="num up">▲ {{ num(row.diff_conv | abs) }}</td>
+          <td class="num">{{ signed(row.diff_amount) }}원</td>
+        </tr>
+        {% endfor %}
+        {% for row in kw.top_losses %}
+        <tr>
+          <td><strong>{{ row.keyword }}</strong></td>
+          <td class="num muted">{{ num(row.prev_conv) }} → {{ num(row.curr_conv) }}</td>
+          <td class="num down">▼ {{ num(row.diff_conv | abs) }}</td>
+          <td class="num">{{ signed(row.diff_amount) }}원</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <p class="rank-note">
+      전환수 증감이 큰 키워드 상위 {{ kw.top_gains | length }}개(증가)·{{ kw.top_losses | length }}개(감소)입니다.
+      같은 키워드의 기기·캠페인별 행은 합산했습니다.
+    </p>
+    {% endif %}
+  </div>
+  {% endif %}
+
   {# 키워드 순위 현황 — 순위 모니터링을 쓰지 않으면 통째로 빠진다.
      주석을 Jinja 문법으로 두는 이유: HTML 주석은 조건과 무관하게 늘 출력돼,
      순위 기능을 안 쓰는 리포트에도 이 문구가 섞여 나간다. #}

@@ -14,3 +14,5 @@ export type SheetSummary = S['SheetSummary'];
 export type CompareSheet = S['CompareSheet'];
 export type SkippedSheet = S['SkippedSheet'];
 export type CompareResult = S['CompareResult'];
+/** 리포트 메일에 함께 싣는 요약 — 서버가 행 수·길이 상한을 검증한다 */
+export type KeywordMailSection = S['KeywordMailSection'];

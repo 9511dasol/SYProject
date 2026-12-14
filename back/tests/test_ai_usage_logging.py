@@ -93,13 +93,17 @@ class TestReportOrchestratorLogsUsage:
         mocker.patch("app.services.comment_cache.lookup", return_value=None)
         mocker.patch("app.services.comment_cache.save")
 
-        return ReportOrchestrator(
+        orch = ReportOrchestrator(
             analysis_svc=mocker.MagicMock(),
             comment_svc=comment_svc,
             builder_svc=mocker.MagicMock(),
             mail_sender=mail,
             user=user,
         )
+        # 순위 현황은 SessionLocal 로 실제 DB 를 연다 — 테스트가 back/.env 의 DB 에
+        # 붙지 않게 끊는다(예외를 삼켜 통과는 했지만 매번 접속을 시도하고 있었다).
+        mocker.patch.object(orch, "_rank_section", return_value=None)
+        return orch
 
     def test_usage_is_logged_for_the_sender(self, mocker):
         logged = mocker.patch("app.services.report_orchestrator.log_ai_usage")

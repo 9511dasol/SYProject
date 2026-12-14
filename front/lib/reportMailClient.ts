@@ -1,5 +1,6 @@
 import { isAxiosError } from 'axios';
 import { browserApi as api } from '@/lib/api/browserApi';
+import type { KeywordMailSection } from '@/types/keywordCompare';
 
 // BFF Route Handler(/api/report-mail/*)를 거쳐 FastAPI로 전달된다.
 // 예전에는 브라우저가 FastAPI를 직접 호출했는데, 그러면 Authorization 헤더를 실을
@@ -20,6 +21,8 @@ export interface SendReportPayload {
   prev_month: number;
   recipients: string[];
   subject?: string;
+  /** '키워드 성과 비교'에서 넘겨받은 요약 — 있으면 메일에 그 구역이 함께 실린다 */
+  keyword_section?: KeywordMailSection | null;
 }
 
 export interface SendReportResponse {
@@ -46,6 +49,8 @@ export interface PreviewReportPayload {
   prev_year: number;
   prev_month: number;
   subject?: string;
+  /** 발송과 같은 요약을 넘겨야 미리보기가 실제 메일과 같다 */
+  keyword_section?: KeywordMailSection | null;
 }
 
 export interface PreviewReportResponse {

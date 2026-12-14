@@ -2826,6 +2826,60 @@ export interface components {
             /** Skipped Reason */
             skipped_reason?: string | null;
         };
+        /** KeywordMailRow */
+        KeywordMailRow: {
+            /** Curr Conv */
+            curr_conv: number;
+            /** Diff Amount */
+            diff_amount: number;
+            /** Diff Conv */
+            diff_conv: number;
+            /** Keyword */
+            keyword: string;
+            /** Prev Conv */
+            prev_conv: number;
+        };
+        /**
+         * KeywordMailSection
+         * @description 리포트 메일의 '키워드 성과 비교' 구역 — 화면이 비교 결과에서 만들어 보낸다.
+         */
+        KeywordMailSection: {
+            /** Count Down */
+            count_down: number;
+            /** Count Gone */
+            count_gone: number;
+            /** Count New */
+            count_new: number;
+            /** Count Up */
+            count_up: number;
+            /**
+             * Period
+             * @default
+             */
+            period: string;
+            /**
+             * Sheet Name
+             * @default
+             */
+            sheet_name: string;
+            /**
+             * Source File
+             * @description 분석한 원본 파일 이름
+             */
+            source_file: string;
+            /** Top Gains */
+            top_gains?: components["schemas"]["KeywordMailRow"][];
+            /** Top Losses */
+            top_losses?: components["schemas"]["KeywordMailRow"][];
+            /** Total Curr Amount */
+            total_curr_amount: number;
+            /** Total Curr Conv */
+            total_curr_conv: number;
+            /** Total Prev Amount */
+            total_prev_amount: number;
+            /** Total Prev Conv */
+            total_prev_conv: number;
+        };
         /** LogResponse */
         LogResponse: {
             /** Created At */
@@ -3058,6 +3112,7 @@ export interface components {
             curr_month: number;
             /** Curr Year */
             curr_year: number;
+            keyword_section?: components["schemas"]["KeywordMailSection"] | null;
             /** Prev Month */
             prev_month: number;
             /** Prev Year */
@@ -3361,6 +3416,7 @@ export interface components {
             curr_month: number;
             /** Curr Year */
             curr_year: number;
+            keyword_section?: components["schemas"]["KeywordMailSection"] | null;
             /** Prev Month */
             prev_month: number;
             /** Prev Year */

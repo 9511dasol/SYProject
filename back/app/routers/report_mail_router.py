@@ -18,6 +18,7 @@ from app.core.security import (
 from app.core.tenant import TenantContext, get_tenant_context
 from app.models.user_model import User
 from app.repositories.report_log_repo import ReportLogRepository
+from app.schemas.keyword_compare_schema import KeywordMailSection
 from app.services.report_factory import build_orchestrator
 
 logger = logging.getLogger(__name__)
@@ -43,6 +44,8 @@ class SendReportRequest(BaseModel):
     prev_month: int
     recipients: list[EmailStr]
     subject: str = ""
+    # '키워드 성과 비교'에서 실어 보낸 요약(선택) — 없으면 리포트는 예전과 같다.
+    keyword_section: KeywordMailSection | None = None
 
     @field_validator("recipients")
     @classmethod
@@ -58,6 +61,8 @@ class PreviewReportRequest(BaseModel):
     prev_year: int
     prev_month: int
     subject: str = ""
+    # 미리보기는 실제로 나갈 메일과 같아야 한다 — 발송과 같은 요약을 받는다.
+    keyword_section: KeywordMailSection | None = None
 
 
 class PreviewReportResponse(BaseModel):
@@ -107,6 +112,7 @@ def preview_report(
         prev_year=body.prev_year,
         prev_month=body.prev_month,
         subject=body.subject,
+        keyword_section=body.keyword_section,
     )
     return PreviewReportResponse(**result)
 
@@ -146,6 +152,7 @@ def send_report(
                 prev_month=body.prev_month,
                 recipients=list(body.recipients),
                 subject=body.subject,
+                keyword_section=body.keyword_section,
             )
         except Exception:
             logger.exception("Background report task failed")
@@ -184,6 +191,7 @@ def send_report_sync(
         prev_month=body.prev_month,
         recipients=list(body.recipients),
         subject=body.subject,
+        keyword_section=body.keyword_section,
     )
 
 

@@ -4,6 +4,7 @@ from app.core.database import SessionLocal
 from app.core.tenant import SY_COMPANY_ID
 from app.models.report_log_model import ReportLog
 from app.models.user_model import User
+from app.schemas.keyword_compare_schema import KeywordMailSection
 from app.services import comment_cache
 from app.services.ai_usage import AI_TOOL_REPORT_MAIL, log_ai_usage
 from app.services.analysis_service import AnalysisService
@@ -96,18 +97,29 @@ class ReportOrchestrator:
         prev_year: int,
         prev_month: int,
         subject: str = "",
+        keyword_section: KeywordMailSection | None = None,
     ) -> dict:
         """발송 없이, 실제로 나갈 메일과 같은 제목·코멘트·HTML 을 만든다.
 
         코멘트는 발송과 같은 캐시 경로(_comment_for)를 지난다 — 미리보기에서
         생성·캐시된 코멘트를 뒤이은 발송이 그대로 재사용하므로, 미리보기를 거쳐도
         코멘트 비용이 두 번 들지 않는다. 발송 기록(ReportLog)은 남기지 않는다.
+
+        키워드 순위 현황도 발송(run)과 같은 _rank_section 으로 싣는다. 예전에는 미리보기만
+        이 구역을 빼고 그려서, "미리본 것과 같은 메일"이라는 약속과 달리 실제 메일에만
+        순위 표가 붙어 나갔다. 순위는 그 시점의 최신 기록이므로 미리보기와 발송 사이에
+        수집이 돌면 값이 바뀔 수 있다 — 템플릿이 "보내는 시점 기준"이라고 밝혀 둔다.
         """
         if not subject:
             subject = f"[마케팅 리포트] {curr_year}년 {curr_month}월 성과 요약"
         comparison = self.analysis.compare(curr_year, curr_month, prev_year, prev_month)
         comment = self._comment_for(comparison, curr_year, curr_month)
-        html = self.builder.build(comparison, comment)
+        html = self.builder.build(
+            comparison,
+            comment,
+            rank_section=self._rank_section(),
+            keyword_section=keyword_section,
+        )
         return {"subject": subject, "comment": comment, "html": html}
 
     def _rank_section(self):
@@ -120,7 +132,7 @@ class ReportOrchestrator:
         try:
             return build_rank_section(db, company_id=self.company_id)
         except Exception:
-            logger.exception("리포트 순위 현황 생성 실패 — 해당 구역 없이 발송")
+            logger.exception("리포트 순위 현황 생성 실패 — 해당 구역 없이 진행")
             return None
         finally:
             db.close()
@@ -133,7 +145,10 @@ class ReportOrchestrator:
         prev_month: int,
         recipients: list[str],
         subject: str = "",
+        keyword_section: KeywordMailSection | None = None,
     ) -> dict:
+        """keyword_section 은 사용자가 '키워드 성과 비교'에서 실어 보낸 요약이다(선택).
+        월간 자동 발송·관리자 재발송에는 없다 — 그 결과는 서버에 남지 않기 때문이다."""
         if not subject:
             subject = f"[마케팅 리포트] {curr_year}년 {curr_month}월 성과 요약"
 
@@ -150,7 +165,12 @@ class ReportOrchestrator:
         try:
             comparison = self.analysis.compare(curr_year, curr_month, prev_year, prev_month)
             comment = self._comment_for(comparison, curr_year, curr_month)
-            html = self.builder.build(comparison, comment, rank_section=self._rank_section())
+            html = self.builder.build(
+                comparison,
+                comment,
+                rank_section=self._rank_section(),
+                keyword_section=keyword_section,
+            )
             self.mail.send(recipients, subject, html)
             log.status = "sent"
             logger.info("Report mail sent to %s", recipients)
