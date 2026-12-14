@@ -28,6 +28,7 @@ from app.schemas.rank_monitor_schema import (
     CollectStatus,
     KeywordInsightResponse,
     PerformanceOut,
+    RankPoint,
     SnapshotOut,
     SnapshotUploadResponse,
     WatchBulkCreateRequest,
@@ -54,9 +55,10 @@ from app.services.rank.report_parser import (
     parse_rank_report,
 )
 from app.services.rank_monitor_service import (
-    PERF_WINDOW_DAYS,
+    LIST_HISTORY_DAYS,
     PerformanceSummary,
     ingest_observations,
+    rank_trend,
     recompute_streak,
     summarize_performance,
 )
@@ -93,8 +95,10 @@ def _to_performance_out(perf: PerformanceSummary | None) -> PerformanceOut | Non
 def _to_watch_out(
     watch: KeywordWatch,
     latest: KeywordRankSnapshot | None,
-    performance: PerformanceSummary | None = None,
+    recent_desc: list[KeywordRankSnapshot],
 ) -> WatchOut:
+    """감시 응답 하나. recent_desc 는 날짜 내림차순·날짜당 1건 이력(LIST_HISTORY_DAYS건)
+    — 성과 요약과 미니 추이를 같은 이력에서 만들어 서로 다른 날짜를 보지 않게 한다."""
     return WatchOut(
         id=watch.id,
         keyword=watch.keyword,
@@ -118,16 +122,15 @@ def _to_watch_out(
             error_message(watch.last_error_code) if watch.last_error_code else None
         ),
         latest=SnapshotOut.model_validate(latest) if latest else None,
-        performance=_to_performance_out(performance),
+        performance=_to_performance_out(summarize_performance(recent_desc)),
+        trend=[RankPoint.model_validate(s) for s in rank_trend(recent_desc)],
     )
 
 
 def _watch_out_single(repo: KeywordWatchRepository, watch: KeywordWatch) -> WatchOut:
-    """감시 1건 응답 — 최신 스냅샷과 최근 성과를 같은 이력 한 번으로 만든다."""
-    recent = repo.recent_desc(watch.id, PERF_WINDOW_DAYS)
-    return _to_watch_out(
-        watch, recent[0] if recent else None, summarize_performance(recent)
-    )
+    """감시 1건 응답 — 최신 스냅샷·최근 성과·미니 추이를 같은 이력 한 번으로 만든다."""
+    recent = repo.recent_desc(watch.id, LIST_HISTORY_DAYS)
+    return _to_watch_out(watch, recent[0] if recent else None, recent)
 
 
 def _to_alert_summary(result: AlertRunResult) -> AlertSummary:
@@ -241,15 +244,10 @@ def list_watches(
     watches = repo.list_all()
     ids = [w.id for w in watches]
     latest = repo.latest_snapshots(ids)
-    # 성과 요약은 감시 수와 무관하게 쿼리 한 번 — 감시마다 조회하면 목록이 N+1 이 된다.
-    recent = repo.recent_desc_bulk(ids, PERF_WINDOW_DAYS)
+    # 성과 요약·미니 추이는 감시 수와 무관하게 쿼리 한 번 — 감시마다 조회하면 N+1 이 된다.
+    recent = repo.recent_desc_bulk(ids, LIST_HISTORY_DAYS)
     return WatchListResponse(
-        items=[
-            _to_watch_out(
-                w, latest.get(w.id), summarize_performance(recent.get(w.id, []))
-            )
-            for w in watches
-        ],
+        items=[_to_watch_out(w, latest.get(w.id), recent.get(w.id, [])) for w in watches],
         total=len(watches),
     )
 

@@ -3084,6 +3084,19 @@ export interface components {
             /** Name */
             name?: string | null;
         };
+        /**
+         * RankPoint
+         * @description 미니 추이의 한 점 — 목록 응답을 가볍게 두려고 날짜와 순위만 싣는다.
+         */
+        RankPoint: {
+            /** Avg Rank */
+            avg_rank: number | null;
+            /**
+             * Stat Date
+             * Format: date
+             */
+            stat_date: string;
+        };
         /** RefreshRequest */
         RefreshRequest: {
             /** Refresh Token */
@@ -3820,6 +3833,8 @@ export interface components {
             target_rank: number;
             /** Tolerance */
             tolerance: number;
+            /** Trend */
+            trend: components["schemas"]["RankPoint"][];
         };
         /**
          * WatchUpdate

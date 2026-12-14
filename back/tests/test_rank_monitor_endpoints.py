@@ -135,6 +135,43 @@ def test_list_includes_latest_snapshot_and_breach_state(client):
     assert item["is_breached"] is True       # 5.0 > 3.0+0.5, 기준 1회 도달
 
 
+def _rank_csv(rank: str) -> bytes:
+    return f"키워드,노출수,클릭수,평균노출순위\n마케팅자동화,1000,50,{rank}\n".encode("utf-8-sig")
+
+
+def test_list_includes_recent_trend_in_date_order(client):
+    """미니 추이 — 최신 기록일 기준 14일, 날짜 오름차순, 마지막 점이 latest 와 같다.
+
+    업로드 순서를 뒤섞어도(늦게 올린 과거 날짜) 응답은 날짜순이어야 하고,
+    15일 이상 지난 기록은 빠져야 한다. 노출 없는 날은 점을 남기되 순위는 None 이다.
+    """
+    _create(client)
+    _upload(client, "2026-11-20", _rank_csv("4.0"))
+    _upload(client, "2026-11-18", _rank_csv("3.0"))
+    _upload(client, "2026-11-05", _rank_csv("1.0"))   # 11-20 기준 15일 전 → 창 밖
+    _upload(client, "2026-11-07", _rank_csv("2.0"))   # 13일 전 → 창 안
+    _upload(
+        client, "2026-11-19",
+        "키워드,노출수,클릭수,평균노출순위\n마케팅자동화,0,0,\n".encode("utf-8-sig"),
+    )
+
+    item = client.get("/api/rank-monitor/watches").json()["items"][0]
+    assert [p["stat_date"] for p in item["trend"]] == [
+        "2026-11-07", "2026-11-18", "2026-11-19", "2026-11-20",
+    ]
+    assert [p["avg_rank"] for p in item["trend"]] == [2.0, 3.0, None, 4.0]
+    assert item["trend"][-1]["stat_date"] == item["latest"]["stat_date"]
+
+
+def test_trend_is_empty_list_without_history(client):
+    """기록이 없으면 null 이 아니라 빈 목록 — 화면이 분기 하나로 끝나게."""
+    created = _create(client)
+    assert client.get("/api/rank-monitor/watches").json()["items"][0]["trend"] == []
+    watch_id = created["results"][0]["id"]
+    patched = client.patch(f"/api/rank-monitor/watches/{watch_id}", json={"color_tag": "red"})
+    assert patched.json()["trend"] == []
+
+
 def test_patch_updates_only_sent_fields(client):
     watch_id = _create(client)["results"][0]["id"]
     res = client.patch(

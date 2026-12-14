@@ -41,7 +41,10 @@ import type {
   WatchDevice,
   WatchUpdatePayload,
 } from '@/types/rankMonitor';
+import RankSparkline from './RankSparkline';
+import RankSummaryCards, { computeStats } from './RankSummaryCards';
 import RankTrendChart from './RankTrendChart';
+import { rankChange, rankLabel, shortDate, trendOf } from './rankTrend';
 
 const DEVICE_LABELS: Record<WatchDevice, string> = { all: '전체', pc: 'PC', mobile: '모바일' };
 
@@ -153,6 +156,62 @@ function watchState(w: RankWatch): WatchState {
   return 'ok';
 }
 
+/** 검색 비교용 — 대소문자·공백 차이를 무시한다('검색광고대행'으로 '검색광고 대행'을 찾게) */
+function normalizeForSearch(s: string): string {
+  return s.toLowerCase().replace(/\s+/g, '');
+}
+
+/** 값이 없는 쪽(기록 없음·노출 없음·변화 없음)은 정렬 방향과 무관하게 맨 뒤로 보낸다 */
+function byNullableNumber(a: number | null, b: number | null, dir: 1 | -1): number {
+  if (a === null && b === null) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  return (a - b) * dir;
+}
+
+const latestRank = (w: RankWatch) => w.latest?.avg_rank ?? null;
+
+const WATCH_SORTS = {
+  // 손봐야 할 것부터 올리고, 같은 상태면 **최근 매출이 큰 키워드**를 먼저 — 하락이
+  // 여럿일 때 무엇부터 손볼지는 "얼마짜리 키워드인가"가 정한다. 매출도 같으면(또는
+  // 성과 데이터가 없으면) 연속 이탈이 긴 쪽이 먼저다.
+  attention: {
+    label: '손볼 순서',
+    compare: (a: RankWatch, b: RankWatch) => {
+      const byState = WATCH_STATE_META[watchState(a)].order - WATCH_STATE_META[watchState(b)].order;
+      if (byState !== 0) return byState;
+      const revenue = (w: RankWatch) => w.performance?.conv_amount ?? -1;
+      const byRevenue = revenue(b) - revenue(a);
+      return byRevenue !== 0 ? byRevenue : b.breach_streak - a.breach_streak;
+    },
+  },
+  drop: {
+    label: '직전 대비 하락 큰 순',
+    // delta 가 클수록(양수) 순위 숫자가 커진 것 = 많이 떨어진 것
+    compare: (a: RankWatch, b: RankWatch) =>
+      byNullableNumber(rankChange(a)?.delta ?? null, rankChange(b)?.delta ?? null, -1),
+  },
+  rankWorst: {
+    label: '현재 순위 낮은 순',
+    compare: (a: RankWatch, b: RankWatch) => byNullableNumber(latestRank(a), latestRank(b), -1),
+  },
+  rankBest: {
+    label: '현재 순위 높은 순',
+    compare: (a: RankWatch, b: RankWatch) => byNullableNumber(latestRank(a), latestRank(b), 1),
+  },
+  revenue: {
+    label: '최근 7일 매출 큰 순',
+    compare: (a: RankWatch, b: RankWatch) =>
+      byNullableNumber(a.performance?.conv_amount ?? null, b.performance?.conv_amount ?? null, -1),
+  },
+  keyword: {
+    label: '키워드 이름순',
+    compare: (a: RankWatch, b: RankWatch) => a.keyword.localeCompare(b.keyword, 'ko'),
+  },
+} as const;
+
+type WatchSortKey = keyof typeof WATCH_SORTS;
+
 /** 목록의 상태 뱃지 */
 function StatusBadge({ watch }: { watch: RankWatch }) {
   const state = watchState(watch);
@@ -169,6 +228,48 @@ function StatusBadge({ watch }: { watch: RankWatch }) {
     >
       <i className={`bx ${meta.icon} text-sm`} />
       {label}
+    </span>
+  );
+}
+
+/**
+ * 직전 기록 대비 순위 변화 — '5.2위' 옆의 ▲0.8 / ▼1.2.
+ *
+ * 숫자가 작을수록 좋은 지표라 "줄었다 = 올랐다"다. 색·화살표는 rankChange 가 푼
+ * direction 만 보고 고른다.
+ */
+function RankChangeChip({ watch }: { watch: RankWatch }) {
+  const change = rankChange(watch);
+  if (!change) return null;
+  const prevRank = change.prev.avg_rank as number;
+  const title = `직전 기록(${shortDate(change.prev.stat_date)} ${rankLabel(prevRank)}) 대비`;
+  // 화면 낭독기는 역할 없는 span 의 aria-label 을 읽지 않는다 — 기호(▲·–)는 숨기고
+  // 뜻을 sr-only 문장으로 둔다. title 은 마우스 툴팁용이다.
+  if (change.direction === 'flat') {
+    return (
+      <span className="text-[11px] text-fg-subtle" title={title}>
+        <span aria-hidden>–</span>
+        <span className="sr-only">{title} 변동 없음</span>
+      </span>
+    );
+  }
+  const up = change.direction === 'up';
+  const amount = Math.abs(change.delta).toFixed(1);
+  return (
+    <span
+      className={cx(
+        'text-[11px] font-semibold',
+        up ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400',
+      )}
+      title={title}
+    >
+      <span aria-hidden>
+        {up ? '▲' : '▼'}
+        {amount}
+      </span>
+      <span className="sr-only">
+        {title} {amount}위 {up ? '상승' : '하락'}
+      </span>
     </span>
   );
 }
@@ -415,6 +516,8 @@ export default function RankMonitorClient() {
 
   const [statDate, setStatDate] = useState(() => isoDaysAgo(1));
   const [uploadSummary, setUploadSummary] = useState<SnapshotUploadResponse | null>(null);
+  /** 자동 수집이 연결됐을 때만 의미가 있다 — 그땐 업로드 칸이 기본으로 접혀 있다 */
+  const [uploadOpen, setUploadOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // 상세는 id 만 들고 목록에서 찾아 쓴다. 객체를 그대로 담아 두면 업로드·알림 평가로
@@ -453,17 +556,25 @@ export default function RankMonitorClient() {
   // 같은 상태면 **최근 매출이 큰 키워드**를 먼저 보여준다 — 하락이 여럿일 때 무엇부터
   // 손볼지는 "얼마짜리 키워드인가"가 정한다. 매출도 같으면(또는 성과 데이터가 없으면)
   // 연속 이탈이 긴 쪽이 먼저다.
+  // 감시가 수백 건이면 상태 칩만으로는 "그 키워드 어디 있지"를 못 찾는다 — 검색과
+  // 정렬 기준을 고를 수 있게 한다. 기본 정렬은 위의 '손볼 순서'다.
+  const [watchSearch, setWatchSearch] = useState('');
+  const [watchSort, setWatchSort] = useState<WatchSortKey>('attention');
+
   const visibleWatches = useMemo(() => {
     if (!watches) return null;
-    const revenue = (w: RankWatch) => w.performance?.conv_amount ?? -1;
-    const sorted = [...watches].sort((a, b) => {
-      const byState = WATCH_STATE_META[watchState(a)].order - WATCH_STATE_META[watchState(b)].order;
-      if (byState !== 0) return byState;
-      const byRevenue = revenue(b) - revenue(a);
-      return byRevenue !== 0 ? byRevenue : b.breach_streak - a.breach_streak;
-    });
-    return stateFilter === null ? sorted : sorted.filter((w) => watchState(w) === stateFilter);
-  }, [watches, stateFilter]);
+    const sorted = [...watches].sort(WATCH_SORTS[watchSort].compare);
+    const q = normalizeForSearch(watchSearch);
+    return sorted.filter(
+      (w) =>
+        (stateFilter === null || watchState(w) === stateFilter) &&
+        (!q || normalizeForSearch(w.keyword).includes(q)),
+    );
+  }, [watches, stateFilter, watchSearch, watchSort]);
+
+  // 요약 카드와 표(기록이 늦은 키워드 표시)가 같은 통계를 본다.
+  const stats = useMemo(() => (watches ? computeStats(watches) : null), [watches]);
+  const latestDate = stats?.latestDate ?? null;
 
   const invalidateAll = () =>
     queryClient.invalidateQueries({ queryKey: queryKeys.allRankWatches() });
@@ -728,20 +839,57 @@ export default function RankMonitorClient() {
         );
       },
     },
+    // 순위·매출 칸은 보조값(목표·ROAS)을 **아랫줄**에 둔다. 한 줄에 나란히 두면
+    // 1280px 노트북에서 표가 넘쳐 맨 오른쪽 작업 버튼이 잘렸다.
     {
       header: '현재 순위',
       className: 'whitespace-nowrap tabular-nums',
-      cell: (w) =>
-        w.latest ? (
+      cell: (w) => {
+        const target = (
           <>
-            <span className={w.latest.avg_rank === null ? 'text-fg-subtle' : 'font-semibold text-fg'}>
-              {rankText(w.latest.avg_rank)}
-            </span>
-            <span className="ml-1.5 text-xs text-fg-subtle">{formatDate(w.latest.stat_date)}</span>
+            목표 {w.target_rank}위{w.tolerance > 0 && ` (±${w.tolerance})`}
           </>
-        ) : (
-          <span className="text-fg-subtle">-</span>
-        ),
+        );
+        if (!w.latest) {
+          return (
+            <span className="inline-flex flex-col items-end sm:items-start leading-tight">
+              <span className="text-fg-subtle">-</span>
+              <span className="text-[11px] text-fg-subtle">{target}</span>
+            </span>
+          );
+        }
+        // 다른 키워드보다 기록이 늦으면(수집이 멈춤) 날짜를 경고색으로 드러낸다. 모두 같은
+        // 날이면 요약 카드의 '최근 기록일' 하나로 충분해 줄마다 반복하지 않는다.
+        // 일시정지한 감시는 일부러 수집을 멈춘 것이라 경고가 아니다 — 언제 멈췄는지만
+        // 회색으로 알려 준다(요약 카드도 일시정지를 세지 않는다).
+        const paused = w.status === 'paused';
+        const stale = !paused && latestDate !== null && w.latest.stat_date < latestDate;
+        return (
+          <span className="inline-flex flex-col items-end sm:items-start leading-tight">
+            <span className="inline-flex items-center gap-1.5">
+              <span className={w.latest.avg_rank === null ? 'text-fg-subtle' : 'font-semibold text-fg'}>
+                {rankText(w.latest.avg_rank)}
+              </span>
+              <RankChangeChip watch={w} />
+            </span>
+            <span className="text-[11px] text-fg-subtle">
+              {stale && (
+                <span className="text-badge-amber-fg" title="다른 키워드보다 기록이 늦습니다 — 수집·업로드를 확인해 주세요">
+                  {shortDate(w.latest.stat_date)} 기록 ·{' '}
+                </span>
+              )}
+              {paused && <span>{shortDate(w.latest.stat_date)} 기록 · </span>}
+              {target}
+            </span>
+          </span>
+        );
+      },
+    },
+    {
+      header: '최근 14일',
+      cell: (w) => (
+        <RankSparkline points={trendOf(w)} targetRank={w.target_rank} tolerance={w.tolerance} />
+      ),
     },
     {
       header: '최근 7일 매출',
@@ -752,82 +900,84 @@ export default function RankMonitorClient() {
         // 성과가 한 번도 안 쌓인 것과 매출 0원은 다르다 — 앞의 것만 '-' 로 적는다.
         if (!perf || perf.conv_amount === null) return <span className="text-fg-subtle">-</span>;
         return (
-          <>
+          <span className="inline-flex flex-col leading-tight">
             <span className="font-semibold text-fg">{formatWon(perf.conv_amount)}</span>
             {perf.roas !== null && (
-              <span className="ml-1.5 text-xs text-fg-subtle">ROAS {formatNumber(perf.roas)}%</span>
+              <span className="text-[11px] text-fg-subtle">ROAS {formatNumber(perf.roas)}%</span>
             )}
-          </>
+          </span>
         );
       },
     },
     {
-      header: '목표',
-      className: 'whitespace-nowrap tabular-nums',
-      cell: (w) => (
-        <>
-          {w.target_rank}위
-          {w.tolerance > 0 && <span className="text-xs text-fg-subtle"> (±{w.tolerance})</span>}
-        </>
-      ),
-    },
-    {
       header: '상태',
       primary: true,
-      cell: (w) => <StatusBadge watch={w} />,
-    },
-    {
-      header: '연속 이탈',
-      className: 'whitespace-nowrap tabular-nums',
-      hideOnMobile: true,
       cell: (w) => (
-        <span className={w.breach_streak > 0 ? 'font-semibold text-badge-danger-fg' : 'text-fg-subtle'}>
-          {w.breach_streak} / {w.breaches_required}회
+        // 모바일 카드에서는 제목 줄에 키워드와 나란히 들어가므로 가로로, 표에서는 세로로 쌓는다
+        <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 sm:flex-col sm:items-start">
+          <StatusBadge watch={w} />
+          {/* 예전 '연속 이탈 3 / 2회' 칸은 무엇이 무엇인지 읽기 어려웠다 — 뜻을 문장으로 */}
+          {w.status !== 'paused' && w.breach_streak > 0 && (
+            <span className="text-[11px] font-normal text-badge-danger-fg whitespace-nowrap">
+              {w.breach_streak}회 연속 이탈 · 기준 {w.breaches_required}회
+            </span>
+          )}
         </span>
       ),
     },
     {
       header: '작업',
       align: 'right',
-      cell: (w) => (
-        <span className="inline-flex items-center gap-1">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => openEdit(w)}
-            title="목표 순위·알림 설정 수정 (이력은 유지됩니다)"
-          >
-            <i className="bx bx-edit-alt text-sm" />
-            수정
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => togglePause.mutate(w)}
-            disabled={togglePause.isPending}
-            title={w.status === 'paused' ? '감시 재개' : '감시 일시정지'}
-          >
-            <i className={`bx ${w.status === 'paused' ? 'bx-play' : 'bx-pause'} text-sm`} />
-            {w.status === 'paused' ? '재개' : '정지'}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            tone="danger"
-            onClick={() => setPendingDelete(w)}
-            title="감시 삭제"
-          >
-            <i className="bx bx-trash text-sm" />
-            삭제
-          </Button>
-        </span>
-      ),
+      className: 'whitespace-nowrap',
+      // 글자 버튼 셋은 표 폭을 넘겨 '수정'이 한 글자씩 세로로 꺾이고 '삭제'가 잘렸다.
+      // 아이콘만 두고, 뜻은 title(마우스 툴팁)과 aria-label(스크린리더)로 전한다.
+      cell: (w) => {
+        const paused = w.status === 'paused';
+        return (
+          <span className="inline-flex items-center gap-1">
+            <Button
+              variant="outline"
+              size="sm"
+              className="px-2!"
+              onClick={() => openEdit(w)}
+              title="설정 수정 — 목표 순위·알림 기준 (이력은 유지됩니다)"
+              aria-label={`'${w.keyword}' 설정 수정`}
+            >
+              <i className="bx bx-edit-alt text-base" aria-hidden />
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="px-2!"
+              onClick={() => togglePause.mutate(w)}
+              disabled={togglePause.isPending}
+              title={paused ? '감시 재개' : '감시 일시정지'}
+              aria-label={`'${w.keyword}' ${paused ? '감시 재개' : '감시 일시정지'}`}
+            >
+              <i className={`bx ${paused ? 'bx-play' : 'bx-pause'} text-base`} aria-hidden />
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              tone="danger"
+              className="px-2!"
+              onClick={() => setPendingDelete(w)}
+              title="감시 삭제"
+              aria-label={`'${w.keyword}' 감시 삭제`}
+            >
+              <i className="bx bx-trash text-base" aria-hidden />
+            </Button>
+          </span>
+        );
+      },
     },
   ];
 
   /* ── 렌더 ─────────────────────────────────────────────────────────────── */
   return (
-    <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+    // 키워드 성과 비교와 같은 폭(7xl). 5xl(1024px)에서는 7개 열이 들어가지 않아
+    // 넓은 모니터에서도 표가 잘렸다.
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
       <header className="flex items-end justify-between gap-4 flex-wrap">
         <div>
           <h1 className="text-xl font-bold text-fg">키워드 순위 모니터링</h1>
@@ -870,29 +1020,51 @@ export default function RankMonitorClient() {
       {collectStatusQuery.data && (
         <div
           className={cx(
-            'flex items-start gap-2.5 rounded-xl border px-4 py-3 text-sm',
+            'flex items-center gap-2.5 rounded-xl border px-4 py-2.5 text-sm flex-wrap',
             collectReady
               ? 'border-badge-success-bdr bg-badge-success-bg text-badge-success-fg'
               : 'border-border bg-surface-2/60 text-fg-muted',
           )}
+          // 접힌 상태에서 파일을 끌어오면 업로드 칸을 펼쳐 준다 — 날짜를 확인하고 놓게
+          // 여기서 바로 받지는 않는다(기본값 '어제'로 모르고 적재되면 되돌리기 어렵다).
+          onDragEnter={collectReady ? () => setUploadOpen(true) : undefined}
         >
           <i
-            className={`bx ${collectReady ? 'bx-check-circle' : 'bx-info-circle'} text-base shrink-0 mt-0.5`}
+            className={`bx ${collectReady ? 'bx-check-circle' : 'bx-info-circle'} text-base shrink-0`}
+            aria-hidden
           />
-          <p>
+          <p className="flex-1 min-w-0">
             {collectStatusQuery.data.message}
             {collectReady && (
-              <span className="block mt-0.5 text-xs opacity-80">
-                매일 자동으로 전일 순위를 받아옵니다. 아래 보고서 업로드는 과거 데이터를
-                채우거나 수동으로 보정할 때 쓰시면 됩니다.
-              </span>
+              <span className="ml-1.5 text-xs opacity-80">매일 자동으로 전일 순위를 받아옵니다.</span>
             )}
           </p>
+          {collectReady && (
+            <button
+              type="button"
+              onClick={() => setUploadOpen((v) => !v)}
+              aria-expanded={uploadOpen}
+              aria-controls="rank-upload-section"
+              className="inline-flex items-center gap-1 text-xs font-semibold hover:underline"
+            >
+              <i className="bx bx-upload text-sm" aria-hidden />
+              보고서 직접 올리기
+              <i
+                className={cx('bx bx-chevron-down text-base transition-transform', uploadOpen && 'rotate-180')}
+                aria-hidden
+              />
+            </button>
+          )}
         </div>
       )}
 
       {/* ── 보고서 업로드 ──────────────────────────────────────────────── */}
+      {/* 자동 수집이 연결돼 있으면 업로드는 과거 데이터 채우기·수동 보정용이다 — 화면
+          위쪽 큰 자리를 차지하지 않게 접어 둔다. 연결 여부를 받기 전에는 그리지 않는다
+          (펼쳤다 접히며 화면이 출렁이지 않게). 조회가 실패하면 펼친 채로 둔다. */}
+      {!collectStatusQuery.isPending && (!collectReady || uploadOpen) && (
       <section
+        id="rank-upload-section"
         aria-label="키워드 보고서 업로드"
         className="rounded-2xl border border-border bg-surface p-4 sm:p-5 space-y-4"
       >
@@ -973,6 +1145,7 @@ export default function RankMonitorClient() {
           </div>
         )}
       </section>
+      )}
 
       {/* ── 목록 ───────────────────────────────────────────────────────── */}
       {watchesQuery.error ? (
@@ -994,6 +1167,8 @@ export default function RankMonitorClient() {
         </div>
       ) : (
         <>
+          {/* 전부 일시정지면 카드가 "기록 없음"처럼 읽혀 아래 표와 어긋난다 — 그땐 숨긴다 */}
+          {stats && stats.active > 0 && <RankSummaryCards stats={stats} />}
           {watches && watches.length > 0 && (
             <WatchStatusBar
               counts={stateCounts}
@@ -1002,13 +1177,58 @@ export default function RankMonitorClient() {
               onSelect={setStateFilter}
             />
           )}
+          {watches && watches.length > 0 && (
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="relative flex-1 min-w-48 max-w-sm">
+                <i
+                  className="bx bx-search absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-subtle text-sm"
+                  aria-hidden
+                />
+                <input
+                  type="search"
+                  value={watchSearch}
+                  onChange={(e) => setWatchSearch(e.target.value)}
+                  placeholder="키워드 검색…"
+                  aria-label="감시 키워드 검색"
+                  className="w-full pl-8 pr-3 py-2 rounded-lg border border-border bg-surface text-sm text-fg
+                    placeholder:text-fg-subtle focus:outline-none focus:ring-2 focus:ring-primary"
+                />
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs text-fg-muted">
+                정렬
+                <select
+                  value={watchSort}
+                  onChange={(e) => setWatchSort(e.target.value as WatchSortKey)}
+                  className="rounded-lg border border-border bg-surface px-2.5 py-2 text-sm text-fg
+                    focus:outline-none focus:ring-2 focus:ring-primary"
+                >
+                  {(Object.keys(WATCH_SORTS) as WatchSortKey[]).map((k) => (
+                    <option key={k} value={k}>{WATCH_SORTS[k].label}</option>
+                  ))}
+                </select>
+              </label>
+              {visibleWatches && visibleWatches.length !== watches.length && (
+                <span className="text-xs text-fg-subtle" aria-live="polite">
+                  {watches.length}건 중 {visibleWatches.length}건
+                </span>
+              )}
+            </div>
+          )}
           <DataTable
             rows={visibleWatches}
             rowKey={(w) => w.id}
             columns={columns}
             minWidth="min-w-150"
             empty={
-              stateFilter
+              watchSearch.trim()
+                ? {
+                    icon: 'bx-search-alt',
+                    title: `'${watchSearch.trim()}'에 맞는 키워드가 없습니다`,
+                    description: stateFilter
+                      ? '상태 필터도 함께 걸려 있습니다 — 위에서 "전체"를 눌러 보세요.'
+                      : '검색어를 줄이거나 띄어쓰기 없이 입력해 보세요.',
+                  }
+                : stateFilter
                 ? {
                     icon: 'bx-filter-alt',
                     title: `'${WATCH_STATE_META[stateFilter].label}' 상태인 키워드가 없습니다`,
@@ -1162,6 +1382,7 @@ export default function RankMonitorClient() {
                 <RankTrendChart
                   points={historyQuery.data.items}
                   targetRank={detailWatch.target_rank}
+                  tolerance={detailWatch.tolerance}
                 />
                 <div className="flex items-center justify-between text-xs text-fg-subtle">
                   <span>

@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import ChartCard from '@/components/charts/ChartCard';
+import MetricToggle from '@/components/charts/MetricToggle';
 import { useChartTheme } from '@/hooks/useChartTheme';
 import { formatCount } from '@/lib/format';
 import type { RankSnapshot } from '@/types/rankMonitor';
@@ -20,8 +21,25 @@ import type { RankSnapshot } from '@/types/rankMonitor';
  */
 
 interface RankTrendChartProps {
+  /** 날짜 오름차순 이력(최대 90건) — 기간 토글은 이 안에서 자른다 */
   points: RankSnapshot[];
   targetRank: number;
+  /** 허용 오차 — 목표선 아래 이만큼은 '정상'이다. 그래프에 옅은 띠로 보여 준다 */
+  tolerance: number;
+}
+
+const PERIODS = [
+  { key: '14', label: '14일' },
+  { key: '30', label: '30일' },
+  { key: '90', label: '90일' },
+] as const;
+type PeriodKey = (typeof PERIODS)[number]['key'];
+
+const DAY_MS = 86_400_000;
+
+function dayNumber(iso: string): number {
+  const [y, m, d] = iso.split('-').map(Number);
+  return Date.UTC(y, m - 1, d) / DAY_MS;
 }
 
 const GRID_RATIOS = [0, 0.25, 0.5, 0.75, 1];
@@ -42,19 +60,34 @@ function rankLabel(value: number): string {
   return Number.isInteger(value) ? `${value}위` : `${value.toFixed(1)}위`;
 }
 
-export default function RankTrendChart({ points, targetRank }: RankTrendChartProps) {
+export default function RankTrendChart({
+  points: allPoints,
+  targetRank,
+  tolerance,
+}: RankTrendChartProps) {
   const chart = useChartTheme();
   const [hover, setHover] = useState<number | null>(null);
+  // 기본 30일 — 90일을 한 번에 그리면 최근 며칠의 움직임이 눈금 사이에 묻힌다
+  const [period, setPeriod] = useState<PeriodKey>('30');
+
+  // 기준은 오늘이 아니라 마지막 기록일이다(목록의 미니 추이와 같은 규칙). 업로드가
+  // 며칠 밀린 키워드도 '최근 14일'이 비지 않는다.
+  const points = useMemo(() => {
+    if (allPoints.length === 0) return allPoints;
+    const floor = dayNumber(allPoints[allPoints.length - 1].stat_date) - Number(period);
+    return allPoints.filter((p) => dayNumber(p.stat_date) > floor);
+  }, [allPoints, period]);
 
   const lineColor = chart.seriesColor(0);
   const targetColor = chart.seriesColor(2);
   const n = points.length;
+  const limit = targetRank + tolerance;
 
   const geometry = useMemo(() => {
     const ranks = points.map((p) => p.avg_rank);
     const observed = ranks.filter((r): r is number => r !== null);
-    // 축 아래끝 — 관측 최대 순위와 목표선이 모두 들어가고, 선이 바닥에 붙지 않게 1 여유
-    const yMax = Math.max(5, Math.ceil(Math.max(...observed, targetRank, 0)) + 1);
+    // 축 아래끝 — 관측 최대 순위와 허용 한계선이 모두 들어가고, 선이 바닥에 붙지 않게 1 여유
+    const yMax = Math.max(5, Math.ceil(Math.max(...observed, limit, 0)) + 1);
     const xOf = (i: number) => (n <= 1 ? 50 : (i / (n - 1)) * 100);
     // 1위가 맨 위(0), yMax 가 바닥(100)
     const yOf = (rank: number) => ((rank - 1) / (yMax - 1)) * 100;
@@ -88,7 +121,7 @@ export default function RankTrendChart({ points, targetRank }: RankTrendChartPro
     closeRun();
 
     return { ranks, yMax, xOf, yOf, segments, isolated };
-  }, [points, targetRank, n]);
+  }, [points, limit, n]);
 
   // 눈금은 6개까지만 — 90일치를 다 적으면 글자가 겹친다
   const tickStep = Math.max(1, Math.ceil(n / 6));
@@ -116,17 +149,39 @@ export default function RankTrendChart({ points, targetRank }: RankTrendChartPro
   const hovered = hover !== null && hover < n ? hover : null;
   const hoveredRank = hovered !== null ? geometry.ranks[hovered] : null;
   const targetY = geometry.yOf(targetRank);
+  const limitY = geometry.yOf(limit);
 
   return (
     <ChartCard
       title="순위 추이"
-      isEmpty={n === 0}
+      isEmpty={allPoints.length === 0}
       emptyText="아직 적재된 순위 기록이 없습니다"
       toolbar={
-        <span className="inline-flex items-center gap-1.5 text-[11px] text-fg-subtle">
-          <span aria-hidden className="w-4 border-t-2 border-dashed" style={{ borderColor: targetColor }} />
-          목표 {rankLabel(targetRank)}
-        </span>
+        <div className="flex items-center gap-3 flex-wrap">
+          <span className="inline-flex items-center gap-1.5 text-[11px] text-fg-subtle">
+            <span aria-hidden className="w-4 border-t-2 border-dashed" style={{ borderColor: targetColor }} />
+            목표 {rankLabel(targetRank)}
+            {tolerance > 0 && (
+              <>
+                <span
+                  aria-hidden
+                  className="ml-1.5 w-3 h-2.5 rounded-sm"
+                  style={{ background: targetColor, opacity: 0.18 }}
+                />
+                허용 {rankLabel(limit)}까지
+              </>
+            )}
+          </span>
+          <MetricToggle
+            options={PERIODS}
+            value={period}
+            onChange={(p) => {
+              setPeriod(p);
+              setHover(null);
+            }}
+            label="순위 추이 기간"
+          />
+        </div>
       }
     >
       <div className="flex gap-2">
@@ -175,7 +230,20 @@ export default function RankTrendChart({ points, targetRank }: RankTrendChartPro
                 />
               ))}
 
-              {/* 목표선 — 이 선 아래로 내려가면(순위 숫자가 커지면) 이탈이다 */}
+              {/* 허용 오차 띠 — 목표선과 허용 한계 사이. 선이 이 띠 안이면 아직 '정상'이고,
+                  띠 아래로 내려가야 이탈로 센다. 목표선만 있으면 3.2위가 이탈처럼 보였다. */}
+              {tolerance > 0 && (
+                <rect
+                  x="0"
+                  width="100"
+                  y={targetY}
+                  height={Math.max(0, limitY - targetY)}
+                  style={{ fill: targetColor }}
+                  opacity={0.14}
+                />
+              )}
+
+              {/* 목표선 — 이 선 아래로 내려가면(순위 숫자가 커지면) 목표를 벗어난 것이다 */}
               <line
                 x1="0"
                 x2="100"

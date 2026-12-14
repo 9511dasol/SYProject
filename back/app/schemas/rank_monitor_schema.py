@@ -93,6 +93,15 @@ class PerformanceOut(BaseModel):
     roas: float | None  # 광고비 대비 매출(%)
 
 
+class RankPoint(BaseModel):
+    """미니 추이의 한 점 — 목록 응답을 가볍게 두려고 날짜와 순위만 싣는다."""
+
+    stat_date: date
+    avg_rank: float | None  # None = 그날 노출 없음 (선을 끊는다)
+
+    model_config = {"from_attributes": True}
+
+
 class WatchOut(BaseModel):
     id: int
     keyword: str
@@ -119,6 +128,9 @@ class WatchOut(BaseModel):
     latest: SnapshotOut | None = None
     # 성과 데이터가 한 번도 쌓이지 않았으면 None (비용·전환 컬럼 없는 보고서만 올린 경우).
     performance: PerformanceOut | None = None
+    # 최신 기록일 기준 최근 14일 순위, 날짜 오름차순(마지막 점 = latest). 기록이 없으면 [].
+    # 기본값을 두지 않는다 — 서버가 항상 채우므로 생성 타입에서 "없을 수 있음"이 되지 않게.
+    trend: list[RankPoint]
 
 
 class WatchListResponse(BaseModel):

@@ -28,6 +28,13 @@ _STREAK_WINDOW = 30
 # 지금 상태를 흐린다 — 주 단위가 광고 운영에서 가장 흔히 비교하는 단위다.
 PERF_WINDOW_DAYS = 7
 
+# 목록의 미니 추이(스파크라인)·직전 대비 변화가 보는 기간. 2주면 요일 효과 두 바퀴와
+# "언제부터 빠지기 시작했나"가 함께 보이고, 목록 응답도 감시당 14점으로 가볍다.
+TREND_WINDOW_DAYS = 14
+
+# 목록 응답 하나가 이력을 한 번 읽어 성과 요약과 추이를 같이 만든다 — 둘 중 긴 쪽.
+LIST_HISTORY_DAYS = max(PERF_WINDOW_DAYS, TREND_WINDOW_DAYS)
+
 
 @dataclass
 class PerformanceSummary:
@@ -79,6 +86,20 @@ def summarize_performance(
         conversions=_sum_optional([s.conversions for s in window]),
         conv_amount=int(conv_amount) if conv_amount is not None else None,
     )
+
+
+def rank_trend(
+    snapshots_desc: list[KeywordRankSnapshot],
+) -> list[KeywordRankSnapshot]:
+    """날짜 내림차순(날짜당 1건) 이력에서 최근 TREND_WINDOW_DAYS 일을 오름차순으로.
+
+    성과 요약과 같은 이유로 기준은 오늘이 아니라 **그 감시의 최신 기록 날짜**다.
+    빠진 날짜는 채우지 않는다 — 화면이 날짜 간격대로 그려 빈 구간을 드러낸다.
+    """
+    if not snapshots_desc:
+        return []
+    floor = snapshots_desc[0].stat_date - timedelta(days=TREND_WINDOW_DAYS)
+    return [s for s in reversed(snapshots_desc) if s.stat_date > floor]
 
 
 def is_breached(

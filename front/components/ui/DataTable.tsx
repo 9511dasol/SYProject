@@ -111,7 +111,9 @@ export default function DataTable<T>({
                   <th
                     key={col.header}
                     scope="col"
-                    className={cx('px-4 py-3', col.align === 'right' && 'text-right')}
+                    // 헤더는 줄바꿈하지 않는다 — '연속 이탈'이 '연속 이 / 탈'로 꺾였다.
+                    // 표가 넘치면 ScrollableTable 이 가로 스크롤을 준다.
+                    className={cx('px-4 py-3 whitespace-nowrap', col.align === 'right' && 'text-right')}
                   >
                     {col.header}
                   </th>
