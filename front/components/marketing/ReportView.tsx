@@ -8,6 +8,7 @@ import CommentSection from '@/components/marketing/CommentSection';
 import RowEditorModal from '@/components/marketing/RowEditorModal';
 import ActionBanner from '@/components/marketing/report/ActionBanner';
 import ActionSuggestions from '@/components/marketing/report/ActionSuggestions';
+import ChangeFactorCard from '@/components/marketing/report/ChangeFactorCard';
 import { buildActionSuggestions } from '@/components/marketing/report/actions';
 import DailyTable from '@/components/marketing/report/DailyTable';
 import KpiGrid from '@/components/marketing/report/KpiGrid';
@@ -206,6 +207,14 @@ export default function ReportView({
                 total={data.total}
                 mom={data.compare_mom?.total}
                 yoy={data.compare_yoy?.total}
+              />
+
+              {/* KPI 가 "얼마나" 변했는지라면 이 카드는 "어디서" 변했는지다 — 바로 아래에 둔다.
+                  비교 달 데이터가 없으면(분해 없음) 그리지 않는다. */}
+              <ChangeFactorCard
+                mom={data.compare_mom}
+                yoy={data.compare_yoy}
+                currentLabel={data.period}
               />
 
               <div ref={actionSectionRef} className="space-y-5 scroll-mt-4">

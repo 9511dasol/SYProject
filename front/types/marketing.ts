@@ -23,6 +23,12 @@ export type MediaDailyRow = S['MediaDailyRow'];
 export type MediaSummary = S['MediaSummary'];
 export type RowDiff = S['RowDiff'];
 export type ComparePeriod = S['ComparePeriod'];
+
+// ── 기여도 분해 (기능 A) ──────────────────────────────────────────────────────
+export type Decomposition = S['Decomposition'];
+export type DecompositionCell = S['DecompositionCell'];
+export type DecompositionFactor = S['Factor'];
+export type DecompositionTarget = S['Target'];
 export type ReportData = S['ReportResponse'];
 
 // ── 행 직접 입력/수정 ─────────────────────────────────────────────────────────

@@ -98,6 +98,13 @@
   --chart-grid:     #f1f5f9;   /* slate-100 — 격자선 */
   --chart-label:    #64748b;   /* slate-500 — 눈금 레이블, 4.6:1 on white ✓ */
 
+  /* 증감(폭포 차트) — 늘어난 몫 / 줄어든 몫 / 기간 합계. 증감은 극성이라 상태색
+     (success·danger)이 아니라 파랑↔빨강 쌍을 쓴다. 색만으로 읽히지 않게 값에 부호를
+     함께 적는다. 쌍의 색각 이상 구분(ΔE 29.9)·대비 3:1 이상을 검증했다(2026-12-15). */
+  --chart-up:    #2563eb;   /* blue-600  */
+  --chart-down:  #dc2626;   /* red-600   */
+  --chart-total: #64748b;   /* slate-500 — 4.6:1 on white */
+
   /* 레거시 호환 */
   --background:   var(--bg);
   --foreground:   var(--fg);
@@ -184,6 +191,11 @@
   /* 눈금은 작은 글씨라 --fg-subtle(3.4:1) 로는 모자란다 — --fg-muted 와 같은 밝기 */
   --chart-label:    #94a3b8;   /* slate-400 — 8.0:1 on slate-900 ✓ */
 
+  /* 다크는 400 계열이 명도 범위를 넘어 500 으로 둔다 (ΔE 26.7, 대비 3:1 이상) */
+  --chart-up:    #3b82f6;   /* blue-500  */
+  --chart-down:  #ef4444;   /* red-500   */
+  --chart-total: #94a3b8;   /* slate-400 */
+
   --background:   var(--bg);
   --foreground:   var(--fg);
 }
@@ -260,6 +272,9 @@
   --color-chart-7: var(--chart-7);
   --color-chart-grid:     var(--chart-grid);
   --color-chart-label:    var(--chart-label);
+  --color-chart-up:       var(--chart-up);
+  --color-chart-down:     var(--chart-down);
+  --color-chart-total:    var(--chart-total);
 
   /* ──────────────────────────────────────────────────────────
      그림자(elevation) — shadow-card · shadow-raised · shadow-overlay
