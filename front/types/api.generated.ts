@@ -2371,6 +2371,7 @@ export interface components {
          * @description 기간 비교(MoM·YoY)용 다른 달의 전체 합계. 그 달 데이터가 없으면 응답에서 None.
          */
         ComparePeriod: {
+            decomposition?: components["schemas"]["Decomposition"] | null;
             /** Label */
             label: string;
             /** Month */
@@ -2477,6 +2478,55 @@ export interface components {
              * @default 0
              */
             total_conv: number;
+        };
+        /**
+         * Decomposition
+         * @description 비교 달 → 대상 달 증감의 기여도 분해(기능 A). cells 의 amount 합 = change.
+         */
+        Decomposition: {
+            /** Cells */
+            cells: components["schemas"]["DecompositionCell"][];
+            /** Change */
+            change: number;
+            /** Click Value */
+            click_value: number;
+            /** Curr Total */
+            curr_total: number;
+            /** Drags */
+            drags: components["schemas"]["DecompositionCell"][];
+            /** Inflow */
+            inflow: number;
+            /**
+             * Not Collected Media
+             * @default []
+             */
+            not_collected_media: string[];
+            /** Notice */
+            notice?: string | null;
+            /** Other */
+            other: number;
+            /** Prev Total */
+            prev_total: number;
+            reason?: components["schemas"]["TargetReason"] | null;
+            roas?: components["schemas"]["RoasSplitOut"] | null;
+            /** Supports */
+            supports: components["schemas"]["DecompositionCell"][];
+            target: components["schemas"]["Target"];
+        };
+        /**
+         * DecompositionCell
+         * @description 매체 × 요인 한 칸. amount 는 분해 대상 단위(target 이 revenue 면 원, conversions 면 건).
+         */
+        DecompositionCell: {
+            /** Amount */
+            amount: number;
+            factor: components["schemas"]["Factor"];
+            /** Label */
+            label: string;
+            /** Media */
+            media: string;
+            /** Small Sample */
+            small_sample: boolean;
         };
         /** DevUserActiveUpdate */
         DevUserActiveUpdate: {
@@ -2706,6 +2756,11 @@ export interface components {
             /** Reports */
             reports: components["schemas"]["ExcelReport"][];
         };
+        /**
+         * Factor
+         * @enum {string}
+         */
+        Factor: "budget" | "imp_per_cost" | "ctr" | "cvr" | "aov" | "rev_per_click" | "roas" | "conv_per_cost" | "new_media" | "stopped_media" | "undecomposable" | "no_revenue_media";
         /** FeatureFlagOut */
         FeatureFlagOut: {
             /** Description */
@@ -3235,6 +3290,22 @@ export interface components {
              */
             undo_id: string;
         };
+        /**
+         * RoasSplitOut
+         * @description ROAS 증감 = mix(배분) + rate(효율) + unallocated. 값은 비율(1.0 = 100%).
+         */
+        RoasSplitOut: {
+            /** Curr Roas */
+            curr_roas: number;
+            /** Mix */
+            mix: number;
+            /** Prev Roas */
+            prev_roas: number;
+            /** Rate */
+            rate: number;
+            /** Unallocated */
+            unallocated: number;
+        };
         /** RowDiff */
         RowDiff: {
             /**
@@ -3510,6 +3581,17 @@ export interface components {
             /** Watches No Data */
             watches_no_data: string[];
         };
+        /**
+         * Target
+         * @enum {string}
+         */
+        Target: "revenue" | "conversions";
+        /**
+         * TargetReason
+         * @description 분해 대상이 매출이 아닌 이유.
+         * @enum {string}
+         */
+        TargetReason: "no_revenue_account" | "revenue_not_collected";
         /**
          * TaskStatus
          * @enum {string}

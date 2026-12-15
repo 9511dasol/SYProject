@@ -217,8 +217,13 @@ def _lmdi(
     return {f: w * math.log(b / a) for f, a, b in pairs}
 
 
-def _is_small(p: MediaPeriod, c: MediaPeriod) -> bool:
-    return min(p.clk, c.clk) < MIN_CLICKS or min(p.conv, c.conv) < MIN_CONVERSIONS
+def _is_small(*periods: MediaPeriod) -> bool:
+    """표본 적음 — 매체가 있던 기간만 본다. 신규·중단 매체는 비어 있는 쪽 때문에
+    늘 표본 적음이 되어 상위 원인("카카오SA 집행 중단")에서 빠지면 안 된다."""
+    return (
+        min(m.clk for m in periods) < MIN_CLICKS
+        or min(m.conv for m in periods) < MIN_CONVERSIONS
+    )
 
 
 def _decompose_media(
@@ -292,7 +297,9 @@ def decompose(
     cells: list[Cell] = []
     for media in sorted(set(prev) | set(curr)):
         p, c = prev.get(media, EMPTY), curr.get(media, EMPTY)
-        small = _is_small(p, c)
+        small = _is_small(
+            *(m for m in (prev.get(media), curr.get(media)) if m is not None)
+        )
         if target is Target.REVENUE and usual is not None and media not in usual:
             if c.rev != p.rev:
                 cells.append(Cell(media, Factor.NO_REVENUE_MEDIA, c.rev - p.rev, small))

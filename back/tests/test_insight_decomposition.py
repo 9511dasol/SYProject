@@ -151,6 +151,18 @@ def test_new_media_puts_whole_change_in_one_cell():
     _assert_identity(result)
 
 
+def test_new_and_stopped_media_judge_sample_size_on_the_side_they_exist():
+    """비어 있는 쪽(클릭 0) 때문에 표본 적음이 되면 '집행 중단'이 상위 원인에서 빠진다."""
+    result = decompose(
+        {"네이버SA": NAVER, "카카오SA": GOOGLE}, {"네이버SA": NAVER, "당근DA": GOOGLE}
+    )
+
+    assert not any(c.small_sample for c in result.cells)
+    assert [(c.media, c.factor) for c in result.drags()] == [
+        ("카카오SA", Factor.STOPPED_MEDIA)
+    ]
+
+
 def test_stopped_media_puts_whole_change_in_one_cell():
     result = decompose({"네이버SA": NAVER, "카카오SA": GOOGLE}, {"네이버SA": NAVER})
 

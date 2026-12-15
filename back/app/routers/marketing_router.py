@@ -39,6 +39,7 @@ from app.repositories.marketing_repo import MarketingRepository
 from app.schemas.excel_report_schema import ExcelPeriodListResponse, ExcelReportBundle
 from app.schemas.marketing_schema import (
     ComparePeriod,
+    Decomposition,
     MediaDailyRow,
     MediaSummary,
     ReportResponse,
@@ -900,8 +901,16 @@ def get_summary(
 
         # 기간 비교 블록 — 전월(MoM)·전년동월(YoY). 해당 달 데이터가 없으면 None 그대로.
         mom_year, mom_month = (year - 1, 12) if month == 1 else (year, month - 1)
-        report_dict['compare_mom'] = _compare_period(repo, mom_year, mom_month)
-        report_dict['compare_yoy'] = _compare_period(repo, year - 1, month)
+        analysis = AnalysisService(db, ctx.company_id)
+        for key, (cy, cm) in (("compare_mom", (mom_year, mom_month)), ("compare_yoy", (year - 1, month))):
+            block = _compare_period(repo, cy, cm)
+            if block is not None:
+                # 기여도 분해 — '평소 매출 매체' 목록(analysis.usual_revenue_media)으로
+                # 매출 미수집 달을 가린다(A9). 계산은 코멘트·메일과 같은 함수 한 곳.
+                breakdown = analysis.breakdown(year, month, cy, cm)
+                if breakdown is not None:
+                    block.decomposition = Decomposition.from_breakdown(breakdown)
+            report_dict[key] = block
         return ReportResponse(**report_dict)
     except HTTPException:
         raise

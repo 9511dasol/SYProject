@@ -15,6 +15,12 @@ from app.services.analysis_service import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_revenue_history(monkeypatch):
+    """compare()가 읽는 '평소 매출 매체' 이력도 DB 대신 빈 값으로 둔다."""
+    monkeypatch.setattr(analysis_service, "_query_monthly_revenue", lambda _db, _cid: {})
+
+
 class TestSafePct:
     @pytest.mark.parametrize(
         "new, old, expected",

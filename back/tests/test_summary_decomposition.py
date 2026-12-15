@@ -1,0 +1,222 @@
+"""리포트 조회 API·PeriodComparison 의 기여도 분해(A3) — 계산 함수 한 곳의 결과가 그대로 실린다.
+
+- /api/marketing/summary 의 compare_mom·compare_yoy 블록에 분해 결과가 붙는다.
+- "평소 매출 매체" 목록을 DB 전 기간에서 읽어 넘기므로, 매출 열이 빠진 달(A9)은
+  전환수 기준 분해로 바뀌고, 원래 매출이 없는 매체는 미수집으로 오판하지 않는다.
+- 리포트 메일·코멘트가 쓰는 PeriodComparison 에도 같은 분해가 실린다.
+"""
+
+from datetime import date
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.core.security import get_current_user
+from app.models.marketing_model import MarketingData, MarketingPeriodMeta
+from app.models.user_model import User
+from app.routers import marketing_router
+from app.services.analysis_service import AnalysisService
+from app.services.insight.decomposition import Target, TargetReason
+
+
+@pytest.fixture
+def session_factory():
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    MarketingData.__table__.create(engine)
+    MarketingPeriodMeta.__table__.create(engine)
+    factory = sessionmaker(bind=engine)
+    try:
+        yield factory
+    finally:
+        engine.dispose()
+
+
+@pytest.fixture
+def client(session_factory, monkeypatch):
+    monkeypatch.setattr(marketing_router, "SessionLocal", session_factory)
+    app = FastAPI()
+    app.include_router(marketing_router.router)
+    app.dependency_overrides[get_current_user] = lambda: User(
+        id=1, email="user@example.com", role="member", company_id=1
+    )
+    try:
+        yield TestClient(app)
+    finally:
+        app.dependency_overrides.clear()
+
+
+def _add(
+    session_factory,
+    year: int,
+    month: int,
+    media: str = "네이버SA",
+    *,
+    cost: float = 1_000_000,
+    imp: int = 200_000,
+    clk: int = 4_000,
+    purchase: float = 80,
+    revenue: float = 8_000_000,
+    company_id: int = 1,
+) -> None:
+    db = session_factory()
+    db.add(
+        MarketingData(
+            company_id=company_id,
+            report_date=date(year, month, 1),
+            campaign_type=media,
+            impressions=imp,
+            clicks=clk,
+            cost=cost,
+            conversions=0,
+            conversion_revenue=revenue,
+            signup=0.0,
+            purchase=purchase,
+            apply=0.0,
+        )
+    )
+    db.commit()
+    db.close()
+
+
+def _summary(client, year=2026, month=10) -> dict:
+    res = client.get("/api/marketing/summary", params={"year": year, "month": month})
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+def test_summary_mom_block_carries_decomposition_that_sums_to_change(
+    client, session_factory
+):
+    _add(session_factory, 2026, 9)
+    _add(
+        session_factory,
+        2026,
+        10,
+        cost=1_200_000,
+        clk=3_000,
+        revenue=6_000_000,
+        purchase=60,
+    )
+    _add(
+        session_factory, 2026, 9, "구글DA", revenue=2_000_000, purchase=20
+    )  # 10월 중단
+
+    d = _summary(client)["compare_mom"]["decomposition"]
+
+    assert d["target"] == "revenue"
+    assert d["reason"] is None and d["notice"] is None
+    assert (d["prev_total"], d["curr_total"]) == (10_000_000, 6_000_000)
+    assert d["change"] == -4_000_000
+    assert sum(c["amount"] for c in d["cells"]) == pytest.approx(d["change"], abs=1)
+    assert d["inflow"] + d["click_value"] + d["other"] == pytest.approx(
+        d["change"], abs=1
+    )
+    stopped = [c for c in d["cells"] if c["factor"] == "stopped_media"]
+    assert stopped == [
+        {
+            "media": "구글DA",
+            "factor": "stopped_media",
+            "label": "중단 매체",
+            "amount": -2_000_000,
+            "small_sample": False,
+        }
+    ]
+    assert d["drags"] and all(c["amount"] < 0 for c in d["drags"])
+    assert d["roas"]["prev_roas"] == pytest.approx(10.0 / 2.0)
+
+
+def test_summary_without_comparison_month_has_no_block(client, session_factory):
+    _add(session_factory, 2026, 10)
+
+    body = _summary(client)
+
+    assert body["compare_mom"] is None
+    assert body["compare_yoy"] is None
+
+
+def test_summary_yoy_block_is_decomposed_separately(client, session_factory):
+    _add(session_factory, 2026, 10)
+    _add(session_factory, 2025, 10, revenue=4_000_000, purchase=40)
+
+    body = _summary(client)
+
+    assert body["compare_mom"] is None
+    assert body["compare_yoy"]["decomposition"]["change"] == 4_000_000
+
+
+def test_month_without_revenue_column_switches_to_conversions(client, session_factory):
+    """평소 매출이 잡히는 매체의 9월 매출이 0(전환은 있음) → 미수집, 전환수 기준 분해."""
+    _add(session_factory, 2026, 7)
+    _add(session_factory, 2026, 8)
+    _add(session_factory, 2026, 9, revenue=0)
+    _add(session_factory, 2026, 10, purchase=100)
+
+    d = _summary(client)["compare_mom"]["decomposition"]
+
+    assert d["target"] == "conversions"
+    assert d["reason"] == "revenue_not_collected"
+    assert d["not_collected_media"] == ["네이버SA"]
+    assert d["notice"]
+    assert (d["prev_total"], d["curr_total"]) == (80, 100)
+    assert d["roas"] is None  # 미수집 0원을 'ROAS 급락'으로 보이지 않게
+    assert {c["factor"] for c in d["cells"]} >= {"cvr"}
+
+
+def test_media_that_never_records_revenue_is_not_called_uncollected(
+    client, session_factory
+):
+    """카카오DA처럼 가입 전환만 잡히는 매체는 매출 0·전환 > 0이어도 미수집이 아니다."""
+    for m in (9, 10):
+        _add(session_factory, 2026, m, revenue=8_000_000 + m)
+        _add(session_factory, 2026, m, "카카오DA", revenue=0, purchase=30 + m)
+
+    d = _summary(client)["compare_mom"]["decomposition"]
+
+    assert d["target"] == "revenue"
+    assert d["not_collected_media"] == []
+    assert all(c["media"] == "네이버SA" for c in d["cells"])
+
+
+def test_other_company_history_does_not_change_usual_revenue_media(
+    client, session_factory
+):
+    """평소 매출 매체 판정은 조회하는 기업의 이력만 본다."""
+    _add(session_factory, 2026, 9, revenue=0)
+    _add(session_factory, 2026, 10)
+    for m in range(1, 9):  # 다른 기업에서는 같은 이름 매체가 매달 매출을 올렸다
+        _add(session_factory, 2026, m, company_id=2)
+
+    d = _summary(client)["compare_mom"]["decomposition"]
+
+    # 1기업 기준 네이버SA는 2달 중 1달(50%)만 매출 → 평소 매출 매체 → 미수집 판정
+    assert d["reason"] == "revenue_not_collected"
+    db = session_factory()
+    try:
+        assert AnalysisService(db, 2).usual_revenue_media == {"네이버SA"}
+        assert AnalysisService(db, 3).usual_revenue_media == frozenset()
+    finally:
+        db.close()
+
+
+def test_period_comparison_carries_mom_and_yoy_breakdowns(session_factory):
+    _add(session_factory, 2025, 10, revenue=5_000_000, purchase=50)
+    _add(session_factory, 2026, 9)
+    _add(session_factory, 2026, 10, revenue=6_000_000, purchase=60)
+    db = session_factory()
+    try:
+        cmp = AnalysisService(db, 1).compare(
+            2026, 10, 2026, 9, yoy_year=2025, yoy_month=10
+        )
+    finally:
+        db.close()
+
+    assert cmp.breakdown.decomposition.target is Target.REVENUE
+    assert cmp.breakdown.decomposition.change == -2_000_000
+    assert cmp.yoy_breakdown.decomposition.change == 1_000_000
+    assert cmp.breakdown.decomposition.reason is not TargetReason.REVENUE_NOT_COLLECTED

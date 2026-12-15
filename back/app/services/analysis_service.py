@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from functools import cached_property
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -8,6 +9,15 @@ from app.models.marketing_model import (
     derived_kpis,
     in_month,
     resolve_total_conv,
+)
+from app.services.insight.decomposition import (
+    Decomposition,
+    MediaPeriod,
+    RoasSplit,
+    Target,
+    decompose,
+    roas_split,
+    usual_revenue_media,
 )
 
 
@@ -82,6 +92,39 @@ class MediaComparison:
     yoy_missing: bool = True
 
 
+@dataclass(frozen=True)
+class ChangeBreakdown:
+    """두 달 사이 증감의 기여도 분해(기능 A) — 화면·코멘트·메일이 같은 값을 쓴다.
+
+    roas 는 매출 기준 분해일 때만 채운다. 전환수로 분해한 비교(매출 미수집·매출 없는
+    계정)에서 ROAS를 함께 내면 미수집 0원이 "효율 급락"으로 읽힌다.
+    """
+
+    decomposition: Decomposition
+    roas: RoasSplit | None
+
+
+def _media_periods(kpis: dict[str, MediaKPI]) -> dict[str, MediaPeriod]:
+    return {
+        name: MediaPeriod(
+            cost=k.cost, imp=k.impressions, clk=k.clicks, conv=k.conversions, rev=k.revenue
+        )
+        for name, k in kpis.items()
+    }
+
+
+def build_breakdown(
+    base: dict[str, MediaKPI], target: dict[str, MediaKPI], usual_revenue: frozenset[str]
+) -> ChangeBreakdown | None:
+    """base(비교 기준 달) → target(대상 달) 분해. 어느 한쪽이라도 데이터가 없으면 None."""
+    if not base or not target:
+        return None
+    prev, curr = _media_periods(base), _media_periods(target)
+    result = decompose(prev, curr, usual_revenue)
+    roas = roas_split(prev, curr) if result.target is Target.REVENUE else None
+    return ChangeBreakdown(decomposition=result, roas=roas)
+
+
 @dataclass
 class PeriodComparison:
     curr_year: int
@@ -129,6 +172,9 @@ class PeriodComparison:
     # 프롬프트가 "전년 동월"이라고 말해도 되는지를 이 플래그로 정한다.
     prev_is_exact: bool = True
     yoy_is_exact: bool = True
+    # ── 기여도 분해(기능 A) — 전월(prev) → 당월, 전년 동월(yoy) → 당월 ────────
+    breakdown: ChangeBreakdown | None = None
+    yoy_breakdown: ChangeBreakdown | None = None
 
 
 def _ordinal(year: int, month: int) -> int:
@@ -204,6 +250,25 @@ def _query_kpis(
     return result
 
 
+def _query_monthly_revenue(db: Session, company_id: int) -> dict[str, list[float]]:
+    """매체별로 데이터가 있는 달마다의 매출 합계 — "평소 매출 매체" 판정용(A9)."""
+    year = func.extract("year", MarketingData.report_date)
+    month = func.extract("month", MarketingData.report_date)
+    rows = (
+        db.query(
+            MarketingData.campaign_type,
+            func.sum(MarketingData.conversion_revenue).label("revenue"),
+        )
+        .filter(MarketingData.company_id == company_id)
+        .group_by(MarketingData.campaign_type, year, month)
+        .all()
+    )
+    history: dict[str, list[float]] = {}
+    for r in rows:
+        history.setdefault(r.campaign_type, []).append(float(r.revenue or 0))
+    return history
+
+
 class AnalysisService:
     """기간 비교 집계 — 생성 시 받은 기업 범위 안에서만 계산한다.
 
@@ -214,6 +279,25 @@ class AnalysisService:
     def __init__(self, db: Session, company_id: int):
         self.db = db
         self.company_id = company_id
+
+    @cached_property
+    def usual_revenue_media(self) -> frozenset[str]:
+        """평소 매출이 잡히는 매체 — 전 기간 월별 매출로 판정한다(A9).
+
+        한 달만 보고는 "매출 0원"과 "매출 열을 안 모은 달"을 가릴 수 없어서, 이 목록이
+        분해의 "매출 미수집" 판정 근거가 된다. 인스턴스(= 요청) 하나에서 한 번만 읽는다.
+        """
+        return usual_revenue_media(_query_monthly_revenue(self.db, self.company_id))
+
+    def breakdown(
+        self, year: int, month: int, base_year: int, base_month: int
+    ) -> ChangeBreakdown | None:
+        """(base_year, base_month) → (year, month) 기여도 분해. 데이터가 없는 달이면 None."""
+        return build_breakdown(
+            _query_kpis(self.db, base_year, base_month, self.company_id),
+            _query_kpis(self.db, year, month, self.company_id),
+            self.usual_revenue_media,
+        )
 
     def available_periods(self) -> list[tuple[int, int]]:
         """데이터가 있는 (연, 월) 목록 — 오래된 순."""
@@ -416,4 +500,6 @@ class AnalysisService:
             has_yoy=bool(yoy_map),
             prev_is_exact=prev_is_exact,
             yoy_is_exact=yoy_is_exact,
+            breakdown=build_breakdown(prev_map, curr_map, self.usual_revenue_media),
+            yoy_breakdown=build_breakdown(yoy_map, curr_map, self.usual_revenue_media),
         )
