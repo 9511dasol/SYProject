@@ -1,4 +1,11 @@
-import type { Decomposition, DecompositionFactor, MediaSummary, ReportData } from '@/types/marketing';
+import type {
+  Decomposition,
+  DecompositionFactor,
+  MediaSummary,
+  MetricUsualRange,
+  ReportData,
+  UsualRangeMetric,
+} from '@/types/marketing';
 import { TARGET_NAMES, amountText, factorContribution } from './decomposition';
 
 /**
@@ -27,7 +34,8 @@ const MEDIA_CTR_VS_AVG = 0.5;
 const MEDIA_MIN_IMPRESSIONS = 1000;
 const MEDIA_MIN_CLICKS = 30;
 
-export type ActionSeverity = 'warn' | 'good';
+/** warn 점검 필요 · info 참고(임계값은 넘었지만 이 계정의 평소 범위 안) · good 긍정 신호 */
+export type ActionSeverity = 'warn' | 'info' | 'good';
 
 export interface ActionSuggestion {
   severity: ActionSeverity;
@@ -37,6 +45,35 @@ export interface ActionSuggestion {
   /** 제안의 근거 수치 — "CTR 4.2% (전월 5.1%, -0.9%p)" 꼴 */
   evidence: string;
   actions: string[];
+  /**
+   * 이 제안을 "참고"로 낮출 수 있는 평소 범위 지표(기능 B) — 전부 평소 범위 안이면 낮춘다.
+   * 비우면 낮추지 않는다: ROAS 100% 미만(손익 문제는 평소여도 본다), 전환율(평소 범위가
+   * 없는 지표), 매체별 룰(평소 범위는 계정 전체만).
+   */
+  usualMetrics?: UsualRangeMetric[];
+}
+
+const USUAL_NAMES: Record<UsualRangeMetric, string> = { cost: '광고비', clicks: '클릭', revenue: '매출' };
+
+/**
+ * 고정 임계값은 넘었지만 관련 지표가 모두 이 계정의 평소 범위 안이면 "점검 필요" → "참고".
+ *
+ * 같은 "CPC +15%"라도 늘 그 정도로 출렁이는 계정이면 손볼 일이 아니다. 평소 범위는
+ * 7일 평균이 사흘 이어서 평소를 벗어났는지로 판정한다(insight/baseline.py) — 한 달
+ * 안에 그런 사건이 없으면 "안"이다. 기록 부족이면 판단할 근거가 없으니 그대로 둔다.
+ * 평소 범위가 없으면(기능 B 플래그 꺼짐) 아무것도 바꾸지 않는다.
+ */
+function downgradeUsual(item: ActionSuggestion, ranges: MetricUsualRange[] | undefined): ActionSuggestion {
+  const metrics = item.usualMetrics ?? [];
+  if (item.severity !== 'warn' || metrics.length === 0 || !ranges?.length) return item;
+  const allIn = metrics.every((m) => ranges.find((r) => r.metric === m)?.status === 'in');
+  if (!allIn) return item;
+  const names = metrics.map((m) => USUAL_NAMES[m]).join('·');
+  return {
+    ...item,
+    severity: 'info',
+    evidence: `${item.evidence} · ${names} ${metrics.length > 1 ? '모두 ' : ''}평소 범위 안 — 이 계정에서 흔한 폭의 변동이라 참고로 낮췄습니다`,
+  };
 }
 
 const pct = (v: number, digits = 1) => `${(v * 100).toFixed(digits)}%`;
@@ -93,6 +130,7 @@ export function buildActionSuggestions(data: ReportData): ActionSuggestion[] {
         // 예산을 옮겨서인지, 매체 자체가 나빠져서인지 — 대응이 완전히 다르다
         (roasSplit ? ` · 매체 자체 효율 ${pp(roasSplit.rate)} · 예산 이동 ${pp(roasSplit.mix)}` : ''),
       actions: ['키워드 입찰가 확인', '매출 상위 키워드에 예산 집중', '전환 매출 집계 누락 여부 확인'],
+      usualMetrics: ['revenue', 'cost'],
     });
   }
 
@@ -106,6 +144,8 @@ export function buildActionSuggestions(data: ReportData): ActionSuggestion[] {
         `CTR ${pct(total.ctr)} (전월 ${pct(mom.ctr)}, ${pp(total.ctr - mom.ctr)})` +
         impact(decomposition, 'ctr', '클릭률'),
       actions: ['광고 소재 점검·교체', '신규 카피/이미지 A·B 테스트', '타겟·키워드와 소재 메시지 정합성 확인'],
+      // 클릭 수가 평소대로면 CTR 하락은 노출이 늘어난 쪽이라 급히 손볼 일은 아니다
+      usualMetrics: ['clicks'],
     });
   }
 
@@ -120,6 +160,7 @@ export function buildActionSuggestions(data: ReportData): ActionSuggestion[] {
         // 입찰 경쟁은 "같은 돈으로 얻은 노출"(노출 단가)에 먼저 드러난다
         impact(decomposition, 'imp_per_cost', '노출 단가'),
       actions: ['키워드 입찰가 확인', '품질지수(광고 적합도) 점검', '고단가 키워드 노출 전략 재검토'],
+      usualMetrics: ['cost', 'clicks'],
     });
   }
 
@@ -173,6 +214,9 @@ export function buildActionSuggestions(data: ReportData): ActionSuggestion[] {
     });
   }
 
-  // warn 먼저
-  return out.sort((a, b) => (a.severity === b.severity ? 0 : a.severity === 'warn' ? -1 : 1));
+  // 점검 필요 → 참고 → 긍정 신호 순. 같은 심각도 안에서는 룰 정의 순서(정렬이 안정적이다)
+  const order: Record<ActionSeverity, number> = { warn: 0, info: 1, good: 2 };
+  return out
+    .map((item) => downgradeUsual(item, data.usual_range))
+    .sort((a, b) => order[a.severity] - order[b.severity]);
 }

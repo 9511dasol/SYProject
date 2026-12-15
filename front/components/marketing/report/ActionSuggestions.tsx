@@ -28,6 +28,8 @@ export default function ActionSuggestions({ items }: { items: ActionSuggestion[]
 
 const SEVERITY_META = {
   warn: { badge: 'badge-warn', icon: 'bx-error', label: '점검 필요' },
+  // 임계값은 넘었지만 이 계정의 평소 범위 안 — 위쪽 배너 건수에는 세지 않는다
+  info: { badge: 'badge-info', icon: 'bx-info-circle', label: '참고' },
   good: { badge: 'badge-success', icon: 'bx-trending-up', label: '긍정 신호' },
 } as const;
 
