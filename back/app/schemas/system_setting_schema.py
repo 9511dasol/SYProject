@@ -17,6 +17,7 @@ FeatureFlagKey = Literal[
     "is_heading_suggest_enabled",
     "is_rank_monitor_enabled",
     "is_change_factor_enabled",
+    "is_usual_range_enabled",
 ]
 
 FEATURE_FLAG_KEYS: frozenset[str] = frozenset(get_args(FeatureFlagKey))

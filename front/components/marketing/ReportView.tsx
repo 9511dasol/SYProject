@@ -67,6 +67,12 @@ export default function ReportView({
   // 요약 탭 추이는 서버가 준 원본만 본다 — 옆의 매체별 현황 표(by_media)와 같은 기준이라
   // 미저장 편집 때문에 그래프와 표의 합계가 서로 어긋나는 일이 없다
   const totalTrend = useMemo(() => mergeDailyTotals(data.daily), [data.daily]);
+  // 평소 범위 띠(기능 B) — 추이 차트가 가진 지표(광고비·클릭)만. 매출은 차트에 없다.
+  const usualBands = useMemo(() => {
+    const bandOf = (metric: 'cost' | 'clicks') =>
+      data.usual_range?.find((r) => r.metric === metric)?.band;
+    return { cost: bandOf('cost'), clicks: bandOf('clicks') };
+  }, [data.usual_range]);
 
   // 배너(건수)와 카드(목록)가 같은 결과를 봐야 한다 — 한 번만 계산해서 둘에 나눠 준다
   const suggestions = useMemo(() => buildActionSuggestions(data), [data]);
@@ -207,6 +213,7 @@ export default function ReportView({
                 total={data.total}
                 mom={data.compare_mom?.total}
                 yoy={data.compare_yoy?.total}
+                usualRange={data.usual_range}
               />
 
               {/* KPI 가 "얼마나" 변했는지라면 이 카드는 "어디서" 변했는지다 — 바로 아래에 둔다.
@@ -266,7 +273,7 @@ export default function ReportView({
               </div>
 
               <div className="grid gap-4 xl:grid-cols-2">
-                <TrendChart points={totalTrend} title="일별 추이" />
+                <TrendChart points={totalTrend} title="일별 추이" bands={usualBands} />
                 <MediaShareBars rows={data.by_media} />
               </div>
 

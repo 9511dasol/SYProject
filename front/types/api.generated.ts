@@ -2397,6 +2397,11 @@ export interface components {
             label: string;
             /** Month */
             month: number;
+            /**
+             * Seasonal
+             * @default []
+             */
+            seasonal: components["schemas"]["SeasonalOut"][];
             total: components["schemas"]["MediaSummary"];
             /** Year */
             year: number;
@@ -2791,7 +2796,7 @@ export interface components {
              * Key
              * @enum {string}
              */
-            key: "is_dashboard_enabled" | "is_report_email_enabled" | "is_keyword_compare_enabled" | "is_image_filter_enabled" | "is_image_resize_enabled" | "is_heading_suggest_enabled" | "is_rank_monitor_enabled" | "is_change_factor_enabled";
+            key: "is_dashboard_enabled" | "is_report_email_enabled" | "is_keyword_compare_enabled" | "is_image_filter_enabled" | "is_image_resize_enabled" | "is_heading_suggest_enabled" | "is_rank_monitor_enabled" | "is_change_factor_enabled" | "is_usual_range_enabled";
             /** Value */
             value: boolean;
         };
@@ -3092,6 +3097,28 @@ export interface components {
             /** Total Conv */
             total_conv: number;
         };
+        /**
+         * MetricUsualRange
+         * @description 계정 전체 지표 하나의 이 달 평소 범위 판정.
+         */
+        MetricUsualRange: {
+            /** Band */
+            band: components["schemas"]["UsualRangeDay"][];
+            /** Events */
+            events: components["schemas"]["UsualRangeEvent"][];
+            /**
+             * Metric
+             * @enum {string}
+             */
+            metric: "cost" | "clicks" | "revenue";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "in" | "out" | "insufficient";
+            /** Text */
+            text: string;
+        };
         /** PasswordChange */
         PasswordChange: {
             /** Current Password */
@@ -3311,6 +3338,11 @@ export interface components {
              * @default
              */
             undo_id: string;
+            /**
+             * Usual Range
+             * @default []
+             */
+            usual_range: components["schemas"]["MetricUsualRange"][];
         };
         /**
          * RoasSplitOut
@@ -3502,6 +3534,38 @@ export interface components {
              * @default 0
              */
             total_conv_ex: number;
+        };
+        /**
+         * SeasonalOut
+         * @description 전월 대비 변화의 계절 보정 — 표본 1~2개면 grade=reference(참고).
+         */
+        SeasonalOut: {
+            /** Actual */
+            actual: number;
+            /** Adjusted */
+            adjusted: number;
+            /** Expected */
+            expected: number;
+            /**
+             * Grade
+             * @enum {string}
+             */
+            grade: "reference" | "judged";
+            /** In Usual Range */
+            in_usual_range: boolean | null;
+            /**
+             * Metric
+             * @enum {string}
+             */
+            metric: "impressions" | "clicks" | "cost" | "total_conv" | "revenue";
+            /** Samples */
+            samples: number;
+            /** Text */
+            text: string;
+            /** Usual High */
+            usual_high: number;
+            /** Usual Low */
+            usual_low: number;
         };
         /** SendReportRequest */
         SendReportRequest: {
@@ -3832,6 +3896,53 @@ export interface components {
              * @enum {string}
              */
             role: "dev" | "admin" | "member" | "trial";
+        };
+        /**
+         * UsualRangeDay
+         * @description 일별 차트 띠 한 칸. 기준선을 못 만든 날은 low·high 가 None.
+         */
+        UsualRangeDay: {
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /** High */
+            high: number | null;
+            /** Low */
+            low: number | null;
+            /** Outlier */
+            outlier: boolean;
+        };
+        /**
+         * UsualRangeEvent
+         * @description 평소 범위를 벗어난 사건 — start 는 수준이 바뀐 날(추정), end 는 마지막으로 판정된 날.
+         */
+        UsualRangeEvent: {
+            /**
+             * Detected
+             * Format: date
+             */
+            detected: string;
+            /**
+             * Direction
+             * @enum {integer}
+             */
+            direction: 1 | -1;
+            /**
+             * End
+             * Format: date
+             */
+            end: string;
+            /** Mean Z */
+            mean_z: number;
+            /** Ongoing */
+            ongoing: boolean;
+            /**
+             * Start
+             * Format: date
+             */
+            start: string;
         };
         /** ValidationError */
         ValidationError: {

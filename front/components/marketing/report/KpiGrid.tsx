@@ -1,4 +1,4 @@
-import type { MediaSummary } from '@/types/marketing';
+import type { MediaSummary, MetricUsualRange, UsualRangeMetric } from '@/types/marketing';
 import { DeltaChip, KpiCard } from './Badges';
 import { COMPARE_METRICS, metricDelta } from './compare';
 import { fmt } from './shared';
@@ -8,13 +8,18 @@ export default function KpiGrid({
   total,
   mom,
   yoy,
+  usualRange,
 }: {
   total: MediaSummary;
   /** 전월 합계 — 그 달 데이터가 없으면 undefined */
   mom?: MediaSummary;
   /** 전년동월 합계 — 그 달 데이터가 없으면 undefined */
   yoy?: MediaSummary;
+  /** 계정 전체 광고비·클릭·매출의 평소 범위 판정 — 기능 B 플래그가 꺼져 있으면 빈 배열 */
+  usualRange?: MetricUsualRange[];
 }) {
+  const usual = (metric: UsualRangeMetric) => usualRange?.find((r) => r.metric === metric);
+
   const convRate = total.clicks > 0 ? total.total_conv / total.clicks : 0;
 
   // ROAS 손익분기 미달은 액션 제안(actions.ts)도 잡지만, 거기까지 스크롤하지 않는
@@ -37,10 +42,20 @@ export default function KpiGrid({
     <>
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <KpiCard label="총 노출" value={fmt.num(total.impressions)} deltas={deltasOf('impressions')} />
-        <KpiCard label="총 클릭" value={fmt.num(total.clicks)} deltas={deltasOf('clicks')} />
+        <KpiCard
+          label="총 클릭"
+          value={fmt.num(total.clicks)}
+          deltas={deltasOf('clicks')}
+          usual={usual('clicks')}
+        />
         <KpiCard label="CTR" value={fmt.pct(total.ctr)} deltas={deltasOf('ctr')} />
         <KpiCard label="CPC" value={fmt.won(total.cpc)} deltas={deltasOf('cpc')} />
-        <KpiCard label="총 광고비" value={fmt.won(total.cost)} deltas={deltasOf('cost')} />
+        <KpiCard
+          label="총 광고비"
+          value={fmt.won(total.cost)}
+          deltas={deltasOf('cost')}
+          usual={usual('cost')}
+        />
         <KpiCard
           label="총 전환수"
           value={fmt.dec(total.total_conv)}
@@ -51,7 +66,12 @@ export default function KpiGrid({
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <KpiCard label="회원가입" value={fmt.dec(total.signup)} deltas={deltasOf('signup')} />
         <KpiCard label="구매완료" value={fmt.dec(total.purchase)} deltas={deltasOf('purchase')} />
-        <KpiCard label="구매매출" value={fmt.won(total.revenue)} deltas={deltasOf('revenue')} />
+        <KpiCard
+          label="구매매출"
+          value={fmt.won(total.revenue)}
+          deltas={deltasOf('revenue')}
+          usual={usual('revenue')}
+        />
         <KpiCard
           label="ROAS"
           value={fmt.pct(total.roas)}

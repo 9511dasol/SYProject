@@ -5,6 +5,7 @@ import ChartCard from '@/components/charts/ChartCard';
 import MetricToggle from '@/components/charts/MetricToggle';
 import { useChartTheme } from '@/hooks/useChartTheme';
 import { TREND_METRICS, type TrendMetric, type TrendPoint } from '@/lib/chartData';
+import type { UsualRangeDay } from '@/types/marketing';
 
 /**
  * 일별 추이 — 면적 + 선.
@@ -23,12 +24,21 @@ import { TREND_METRICS, type TrendMetric, type TrendPoint } from '@/lib/chartDat
  * 선과 면적뿐이고, `vector-effect="non-scaling-stroke"` 로 선 굵기는 고정한다.
  * 글자 · 점 · 툴팁은 찌그러지면 안 되니 SVG 밖에서 HTML 로 그리고 % 로 얹는다.
  * (이 방식이라 ResizeObserver 로 폭을 잴 필요가 없다 — 첫 렌더부터 정확하다.)
+ *
+ * 평소 범위 띠 (기능 B)
+ * ──────────────────
+ * bands 에 그 지표의 날짜별 평소 범위가 있으면 선 뒤에 옅은 띠로 깔고, 띠를 벗어난 날에
+ * 점을 찍는다. 띠는 그 요일·직전 8주 기준이라 주말에 내려앉는다. 기준선을 못 만든 날
+ * (기록 부족)은 띠가 끊긴다. 띠를 벗어난 날은 경고가 아니라 표시일 뿐이다 — "평소 범위
+ * 밖" 판정은 7일 평균으로 따로 하고 KPI 카드에 붙는다.
  */
 
 interface TrendChartProps {
   points: TrendPoint[];
   title: string;
   defaultMetric?: TrendMetric;
+  /** 지표별 날짜별 평소 범위 — 없는 지표는 띠 없이 그린다 */
+  bands?: Partial<Record<TrendMetric, UsualRangeDay[] | undefined>>;
 }
 
 /** 축 최댓값을 1 · 2 · 2.5 · 5 · 10 × 10ⁿ 중 하나로 올림 — 눈금이 읽을 만한 수가 된다 */
@@ -54,7 +64,7 @@ function longDate(iso: string): string {
 
 const GRID_RATIOS = [0, 0.25, 0.5, 0.75, 1];
 
-export default function TrendChart({ points, title, defaultMetric = 'cost' }: TrendChartProps) {
+export default function TrendChart({ points, title, defaultMetric = 'cost', bands }: TrendChartProps) {
   const chart = useChartTheme();
   // 한 화면에 추이 차트가 둘 이상 있어도 그라디언트가 섞이지 않게 id 를 분리한다
   const gradientId = useId();
@@ -67,7 +77,14 @@ export default function TrendChart({ points, title, defaultMetric = 'cost' }: Tr
 
   const geometry = useMemo(() => {
     const values = points.map((p) => p[metric]);
-    const yMax = niceCeil(Math.max(0, ...values));
+    // 띠는 점의 날짜에 맞춘다 — 값이 없는 날(집행 0으로 빠진 날)은 띠도 없다
+    const bandByDate = new Map((bands?.[metric] ?? []).map((b) => [b.day, b]));
+    const band = points.map((p) => {
+      const b = bandByDate.get(p.date);
+      return b && b.low !== null && b.high !== null ? { low: b.low, high: b.high, outlier: b.outlier } : null;
+    });
+    // 띠가 잘리지 않게 축 최댓값에 띠 위쪽도 넣는다
+    const yMax = niceCeil(Math.max(0, ...values, ...band.map((b) => b?.high ?? 0)));
     // 점이 하나면 나눌 구간이 없다 — 가운데에 세운다
     const xOf = (i: number) => (n <= 1 ? 50 : (i / (n - 1)) * 100);
     const yOf = (v: number) => 100 - (v / yMax) * 100;
@@ -80,8 +97,23 @@ export default function TrendChart({ points, title, defaultMetric = 'cost' }: Tr
       ? `${line} L${xOf(n - 1).toFixed(2)},100 L${xOf(0).toFixed(2)},100 Z`
       : '';
 
-    return { values, yMax, xOf, yOf, line, area };
-  }, [points, metric, n]);
+    // 띠 — 기준선이 있는 날이 이어지는 구간마다 위(high)를 따라가다 아래(low)로 돌아온다
+    const bandPaths: string[] = [];
+    let run: number[] = [];
+    const flush = () => {
+      if (run.length > 1) {
+        const top = run.map((i, k) => `${k === 0 ? 'M' : 'L'}${xOf(i).toFixed(2)},${yOf(band[i]!.high).toFixed(2)}`);
+        const bottom = [...run].reverse().map((i) => `L${xOf(i).toFixed(2)},${yOf(band[i]!.low).toFixed(2)}`);
+        bandPaths.push(`${top.join(' ')} ${bottom.join(' ')} Z`);
+      }
+      run = [];
+    };
+    band.forEach((b, i) => (b ? run.push(i) : flush()));
+    flush();
+
+    return { values, yMax, xOf, yOf, line, area, band, bandPaths };
+  }, [points, metric, n, bands]);
+  const hasBand = geometry.bandPaths.length > 0;
 
   // 눈금은 6개까지만 — 한 달치(31일)를 다 적으면 글자가 겹친다
   const tickStep = Math.max(1, Math.ceil(n / 6));
@@ -173,7 +205,10 @@ export default function TrendChart({ points, title, defaultMetric = 'cost' }: Tr
                 />
               ))}
 
-              {geometry.area && <path d={geometry.area} fill={`url(#${gradientId})`} />}
+              {geometry.bandPaths.map((d) => (
+                <path key={d} d={d} style={{ fill: color, fillOpacity: 0.12 }} />
+              ))}
+              {geometry.area && !hasBand && <path d={geometry.area} fill={`url(#${gradientId})`} />}
               {n > 1 && (
                 <path
                   d={geometry.line}
@@ -186,6 +221,18 @@ export default function TrendChart({ points, title, defaultMetric = 'cost' }: Tr
                 />
               )}
             </svg>
+
+            {/* 띠를 벗어난 날 — 점은 찌그러지면 안 되므로 SVG 밖에서 그린다 */}
+            {geometry.band.map((b, i) =>
+              b?.outlier ? (
+                <div
+                  key={points[i].date}
+                  aria-hidden
+                  className="absolute w-2 h-2 rounded-full border-2 border-surface pointer-events-none -translate-x-1/2 -translate-y-1/2"
+                  style={{ left: `${geometry.xOf(i)}%`, top: `${geometry.yOf(geometry.values[i])}%`, background: color }}
+                />
+              ) : null,
+            )}
 
             {/* 호버 표시 — 원과 글자는 찌그러지면 안 되므로 SVG 밖에서 그린다 */}
             {hovered !== null && (
@@ -224,6 +271,12 @@ export default function TrendChart({ points, title, defaultMetric = 'cost' }: Tr
                   <p className="text-xs font-semibold text-fg tabular-nums">
                     {meta.exact(geometry.values[hovered])}
                   </p>
+                  {geometry.band[hovered] && (
+                    <p className="text-[10px] text-fg-muted tabular-nums">
+                      평소 {meta.exact(geometry.band[hovered]!.low)} ~ {meta.exact(geometry.band[hovered]!.high)}
+                      {geometry.band[hovered]!.outlier && <span className="font-semibold text-fg"> · 벗어남</span>}
+                    </p>
+                  )}
                 </div>
               </>
             )}
@@ -241,6 +294,14 @@ export default function TrendChart({ points, title, defaultMetric = 'cost' }: Tr
               </span>
             ))}
           </div>
+          {hasBand && (
+            <p className="mt-2 text-[11px] text-fg-subtle flex items-center gap-1.5">
+              <span aria-hidden className="inline-block w-3 h-2 rounded-sm" style={{ background: color, opacity: 0.2 }} />
+              평소 범위(그 요일 · 직전 8주 기준)
+              <span aria-hidden className="inline-block w-2 h-2 rounded-full ml-2" style={{ background: color }} />
+              범위를 벗어난 날
+            </p>
+          )}
         </div>
       </div>
     </ChartCard>

@@ -19,6 +19,8 @@ from app.repositories.system_setting_repo import SystemSettingRepository
 # 성과 변동 요인 분석(기능 A) — 페이지가 아니라 대시보드·코멘트·메일 안의 한 부분이라
 # 라우터 가드(503) 대신 is_feature_enabled 로 그 부분만 빼고 응답한다.
 CHANGE_FACTOR_FLAG = "is_change_factor_enabled"
+# 평소 범위·계절 보정(기능 B) — 대시보드 요약 탭 안의 배지·띠·열만 빼고 응답한다.
+USUAL_RANGE_FLAG = "is_usual_range_enabled"
 
 
 def is_feature_enabled(db: Session, key: str) -> bool:

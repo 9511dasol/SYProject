@@ -29,6 +29,11 @@ export type Decomposition = S['Decomposition'];
 export type DecompositionCell = S['DecompositionCell'];
 export type DecompositionFactor = S['Factor'];
 export type DecompositionTarget = S['Target'];
+// 평소 범위·계절 보정 (기능 B) — 기능 플래그가 꺼져 있으면 빈 목록으로 온다
+export type MetricUsualRange = S['MetricUsualRange'];
+export type UsualRangeMetric = MetricUsualRange['metric'];
+export type UsualRangeDay = S['UsualRangeDay'];
+export type SeasonalOut = S['SeasonalOut'];
 export type ReportData = S['ReportResponse'];
 
 // ── 행 직접 입력/수정 ─────────────────────────────────────────────────────────

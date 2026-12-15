@@ -23,7 +23,7 @@ from fastapi.responses import StreamingResponse
 from app.core.ai_budget import require_ai_budget
 from app.core.database import SessionLocal
 from app.core.errors import server_error
-from app.core.feature_flags import CHANGE_FACTOR_FLAG, is_feature_enabled
+from app.core.feature_flags import CHANGE_FACTOR_FLAG, USUAL_RANGE_FLAG, is_feature_enabled
 from app.core.security import get_current_user
 from app.core.settings import settings
 from app.core.tenant import TenantContext, get_tenant_context
@@ -34,7 +34,7 @@ from app.core.uploads import (
     read_data_upload,
     read_data_uploads,
 )
-from app.models.marketing_model import derived_kpis, resolve_total_conv
+from app.models.marketing_model import derived_kpis, month_bounds, resolve_total_conv
 from app.repositories import marketing_repo
 from app.repositories.marketing_repo import MarketingRepository
 from app.schemas.excel_report_schema import ExcelPeriodListResponse, ExcelReportBundle
@@ -43,9 +43,11 @@ from app.schemas.marketing_schema import (
     Decomposition,
     MediaDailyRow,
     MediaSummary,
+    MetricUsualRange,
     ReportResponse,
     RowDiff,
     RowUpsertBody,
+    SeasonalOut,
     TaskStatus,
     TaskStatusResponse,
     UploadTaskResponse,
@@ -60,6 +62,7 @@ from app.services.report_formats import detect as detect_report_format
 from app.services.llm import build_llm
 from app.services.mail import MailSendError, build_mail_sender, mail_config_error
 from app.services.marketing_service import FileEntry, MarketingService
+from app.services.usual_range_service import query_daily_totals, seasonal_adjustments, usual_ranges
 
 logger = logging.getLogger(__name__)
 
@@ -914,6 +917,18 @@ def get_summary(
                 if breakdown is not None:
                     block.decomposition = Decomposition.from_breakdown(breakdown)
             report_dict[key] = block
+
+        # 평소 범위·계절 보정(기능 B) — 계정 전체만. 일별 이력 한 번 읽어 둘 다 계산한다.
+        if is_feature_enabled(db, USUAL_RANGE_FLAG) and rows:
+            daily = query_daily_totals(db, ctx.company_id, month_bounds(year, month)[1])
+            report_dict["usual_range"] = [
+                MetricUsualRange.from_range(r) for r in usual_ranges(daily, year, month)
+            ]
+            if report_dict["compare_mom"] is not None:
+                report_dict["compare_mom"].seasonal = [
+                    SeasonalOut.from_adjustment(metric, s)
+                    for metric, s in seasonal_adjustments(daily, (year, month), (mom_year, mom_month)).items()
+                ]
         return ReportResponse(**report_dict)
     except HTTPException:
         raise

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from enum import Enum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel
 
@@ -12,6 +12,8 @@ from app.services.insight.decomposition import Cell, Factor, Target, TargetReaso
 
 if TYPE_CHECKING:
     from app.services.analysis_service import ChangeBreakdown
+    from app.services.insight.seasonal import SeasonalAdjustment
+    from app.services.usual_range_service import MetricRange
 
 
 class MediaDailyRow(BaseModel):
@@ -161,6 +163,90 @@ def _cell_out(c: Cell, start: ChangeStart | None) -> DecompositionCell:
     )
 
 
+# ── 평소 범위·계절 보정 (기능 B · B5) ──────────────────────────────────────────
+
+
+class UsualRangeEvent(BaseModel):
+    """평소 범위를 벗어난 사건 — start 는 수준이 바뀐 날(추정), end 는 마지막으로 판정된 날."""
+
+    start: date
+    detected: date
+    end: date
+    direction: Literal[1, -1]
+    mean_z: float
+    ongoing: bool  # 이 달 마지막 판정일까지 이어지는가
+
+
+class UsualRangeDay(BaseModel):
+    """일별 차트 띠 한 칸. 기준선을 못 만든 날은 low·high 가 None."""
+
+    day: date
+    low: float | None
+    high: float | None
+    outlier: bool
+
+
+class MetricUsualRange(BaseModel):
+    """계정 전체 지표 하나의 이 달 평소 범위 판정."""
+
+    metric: Literal["cost", "clicks", "revenue"]
+    status: Literal["in", "out", "insufficient"]
+    text: str  # "11월 18일부터 평소보다 높음"
+    events: list[UsualRangeEvent]
+    band: list[UsualRangeDay]
+
+    @classmethod
+    def from_range(cls, r: MetricRange) -> MetricUsualRange:
+        return cls(
+            metric=r.metric,
+            status=r.status,
+            text=wording.usual_range_text(r.status, r.events, r.ongoing),
+            events=[
+                UsualRangeEvent(
+                    start=e.start,
+                    detected=e.detected,
+                    end=e.end,
+                    direction=e.direction,
+                    mean_z=e.mean_z,
+                    ongoing=r.ongoing(e),
+                )
+                for e in r.events
+            ],
+            band=[UsualRangeDay(day=b.day, low=b.low, high=b.high, outlier=b.outlier) for b in r.band],
+        )
+
+
+class SeasonalOut(BaseModel):
+    """전월 대비 변화의 계절 보정 — 표본 1~2개면 grade=reference(참고)."""
+
+    metric: Literal["impressions", "clicks", "cost", "total_conv", "revenue"]
+    actual: float
+    expected: float
+    adjusted: float
+    samples: int
+    grade: Literal["reference", "judged"]
+    in_usual_range: bool | None  # 판정 등급일 때만
+    usual_low: float  # 과거 같은 시기 변화율 최소
+    usual_high: float  # 최대
+    text: str
+
+    @classmethod
+    def from_adjustment(cls, metric: str, s: SeasonalAdjustment) -> SeasonalOut:
+        low, high = s.usual_range
+        return cls(
+            metric=metric,
+            actual=s.actual,
+            expected=s.expected,
+            adjusted=s.adjusted,
+            samples=len(s.samples),
+            grade=s.grade.value,
+            in_usual_range=s.in_usual_range,
+            usual_low=low,
+            usual_high=high,
+            text=wording.seasonal_text(wording.METRIC_NAMES[metric], s),
+        )
+
+
 class ComparePeriod(BaseModel):
     """기간 비교(MoM·YoY)용 다른 달의 전체 합계. 그 달 데이터가 없으면 응답에서 None."""
 
@@ -170,6 +256,8 @@ class ComparePeriod(BaseModel):
     total: MediaSummary
     # 이 달 → 조회한 달 증감의 기여도 분해. 두 달 모두 데이터가 있을 때만 채운다.
     decomposition: Decomposition | None = None
+    # 이 달 → 조회한 달 변화의 계절 보정 (전월 비교에만). 기능 B 플래그가 꺼져 있으면 빈 목록.
+    seasonal: list[SeasonalOut] = []
 
 
 class ReportResponse(BaseModel):
@@ -183,6 +271,8 @@ class ReportResponse(BaseModel):
     undo_id: str = ""
     compare_mom: ComparePeriod | None = None   # 전월
     compare_yoy: ComparePeriod | None = None   # 전년동월
+    # 계정 전체 광고비·클릭·매출의 이 달 평소 범위 판정. 기능 B 플래그가 꺼져 있으면 빈 목록.
+    usual_range: list[MetricUsualRange] = []
 
 
 class RowUpsertBody(BaseModel):

@@ -1,0 +1,258 @@
+"""리포트 조회 API의 평소 범위·계절 보정 (기능 B · B5).
+
+/api/marketing/summary 에
+- usual_range: 계정 전체 광고비·클릭·매출의 이 달 판정 · 사건 · 일별 띠
+- compare_mom.seasonal: 전월 대비 변화의 계절 보정
+이 실리고, 기능 플래그(is_usual_range_enabled)가 꺼져 있으면 둘 다 빈 목록이다.
+"""
+
+import random
+from datetime import date, timedelta
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.core.security import get_current_user
+from app.models.marketing_model import MarketingData, MarketingPeriodMeta
+from app.models.system_setting_model import SystemSetting
+from app.models.user_model import User
+from app.routers import marketing_router
+
+WEEKLY = [1.0, 1.05, 1.05, 1.0, 0.95, 0.6, 0.55]
+STEP_DAY = date(2026, 11, 11)  # 광고비 증액일 (기획 (2) 3-4 실사례 모양)
+
+
+@pytest.fixture
+def session_factory():
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    MarketingData.__table__.create(engine)
+    MarketingPeriodMeta.__table__.create(engine)
+    SystemSetting.__table__.create(engine)
+    factory = sessionmaker(bind=engine)
+    try:
+        yield factory
+    finally:
+        engine.dispose()
+
+
+@pytest.fixture
+def client(session_factory, monkeypatch):
+    monkeypatch.setattr(marketing_router, "SessionLocal", session_factory)
+    app = FastAPI()
+    app.include_router(marketing_router.router)
+    app.dependency_overrides[get_current_user] = lambda: User(
+        id=1, email="user@example.com", role="member", company_id=1
+    )
+    try:
+        yield TestClient(app)
+    finally:
+        app.dependency_overrides.clear()
+
+
+def _row(
+    day: date, cost: float, clicks: float, revenue: float, media: str = "네이버SA"
+) -> MarketingData:
+    return MarketingData(
+        company_id=1,
+        report_date=day,
+        campaign_type=media,
+        impressions=int(clicks * 50),
+        clicks=int(clicks),
+        cost=cost,
+        conversions=0,
+        conversion_revenue=revenue,
+        signup=0.0,
+        purchase=clicks / 50,
+        apply=0.0,
+    )
+
+
+def _seed_daily(
+    session_factory, start: date = date(2026, 6, 1), end: date = date(2026, 12, 1)
+) -> None:
+    """요일 패턴 + 잡음 ±5%. 광고비만 11-11부터 60% 늘린다 — 클릭·매출은 그대로."""
+    rng = random.Random(1)
+    db = session_factory()
+    d = start
+    while d < end:
+        w = WEEKLY[d.weekday()]
+        cost = 1_100_000 * w * rng.gauss(1, 0.05) * (1.6 if d >= STEP_DAY else 1)
+        db.add(
+            _row(
+                d,
+                cost,
+                4_000 * w * rng.gauss(1, 0.05),
+                8_000_000 * w * rng.gauss(1, 0.05),
+            )
+        )
+        d += timedelta(days=1)
+    db.commit()
+    db.close()
+
+
+def _seed_past_seasons(session_factory) -> None:
+    """지난 2년의 10월·11월 월 합계 — 10월 → 11월 광고비가 해마다 +10%·+20%."""
+    db = session_factory()
+    for year, (oct_cost, nov_cost) in {2024: (30e6, 33e6), 2025: (30e6, 36e6)}.items():
+        db.add(_row(date(year, 10, 1), oct_cost, 120_000, 240e6))
+        db.add(_row(date(year, 11, 1), nov_cost, 120_000, 240e6))
+    db.commit()
+    db.close()
+
+
+def _set_flag(session_factory, value: str) -> None:
+    db = session_factory()
+    db.add(
+        SystemSetting(key="is_usual_range_enabled", value=value, description="기능 B")
+    )
+    db.commit()
+    db.close()
+
+
+def _summary(client, year=2026, month=11) -> dict:
+    res = client.get("/api/marketing/summary", params={"year": year, "month": month})
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+def _by_metric(body: dict) -> dict[str, dict]:
+    return {r["metric"]: r for r in body["usual_range"]}
+
+
+def test_cost_step_is_out_of_usual_range_from_the_day_it_rose(client, session_factory):
+    _seed_daily(session_factory)
+    ranges = _by_metric(_summary(client))
+
+    assert set(ranges) == {"cost", "clicks", "revenue"}
+    cost = ranges["cost"]
+    assert cost["status"] == "out"
+    event = cost["events"][-1]
+    assert event["direction"] == 1 and event["ongoing"] is True
+    assert abs((date.fromisoformat(event["start"]) - STEP_DAY).days) <= 1
+    assert cost["text"].endswith("부터 평소보다 높음")
+
+    # 광고비만 늘렸다 — 클릭·매출은 평소 범위 안
+    assert (
+        ranges["clicks"]["status"] == "in"
+        and ranges["clicks"]["text"] == "평소 범위 안"
+    )
+    assert ranges["revenue"]["status"] == "in"
+
+
+def test_band_covers_every_day_and_marks_days_above_it(client, session_factory):
+    _seed_daily(session_factory)
+    band = _by_metric(_summary(client))["cost"]["band"]
+
+    assert [b["day"] for b in band] == [
+        str(date(2026, 11, 1) + timedelta(d)) for d in range(30)
+    ]
+    assert all(b["low"] is not None and b["low"] < b["high"] for b in band)
+    # 증액 첫 주는 직전 56일 기준선 위로 튄다 — 점으로 찍힌다
+    first_days = [
+        b
+        for b in band
+        if STEP_DAY <= date.fromisoformat(b["day"]) < STEP_DAY + timedelta(5)
+    ]
+    assert all(b["outlier"] for b in first_days)
+    assert not any(
+        b["outlier"] for b in band if date.fromisoformat(b["day"]) < STEP_DAY
+    )
+
+
+def test_month_without_enough_history_says_so(client, session_factory):
+    """일별 기록이 이 달뿐이면 판정하지 않고 "기록 부족"."""
+    _seed_daily(session_factory, start=date(2026, 11, 1))
+    cost = _by_metric(_summary(client))["cost"]
+
+    assert cost["status"] == "insufficient"
+    assert cost["text"].startswith("기록 부족")
+    assert cost["events"] == []
+    assert all(b["low"] is None and not b["outlier"] for b in cost["band"])
+
+
+def test_mom_block_carries_seasonal_adjustment(client, session_factory):
+    _seed_daily(session_factory)
+    _seed_past_seasons(session_factory)
+    mom = _summary(client)["compare_mom"]
+    seasonal = {s["metric"]: s for s in mom["seasonal"]}
+
+    cost = seasonal["cost"]
+    assert cost["samples"] == 2 and cost["grade"] == "reference"
+    assert cost["expected"] == pytest.approx(0.15)
+    assert cost["adjusted"] == pytest.approx((1 + cost["actual"]) / 1.15 - 1)
+    assert cost["in_usual_range"] is None
+    assert cost["text"].startswith("광고비 전월 대비 ") and cost["text"].endswith(
+        "(참고 · 표본 2개)"
+    )
+    # 전년 동월 비교에는 계절 보정을 붙이지 않는다
+    assert (
+        _summary(client)["compare_yoy"] is None
+        or _summary(client)["compare_yoy"]["seasonal"] == []
+    )
+
+
+def test_flag_off_leaves_both_empty(client, session_factory):
+    _set_flag(session_factory, "false")
+    _seed_daily(session_factory)
+    _seed_past_seasons(session_factory)
+    body = _summary(client)
+
+    assert body["usual_range"] == []
+    assert body["compare_mom"]["seasonal"] == []
+    assert body["compare_mom"]["total"]["cost"] > 0  # 비교 블록 자체는 그대로
+
+
+def test_flag_on_explicitly(client, session_factory):
+    _set_flag(session_factory, "true")
+    _seed_daily(session_factory)
+    assert len(_summary(client)["usual_range"]) == 3
+
+
+def test_other_company_rows_do_not_leak_into_usual_range(client, session_factory):
+    """다른 기업의 일별 합계가 섞이면 평소 범위가 달라진다 — 테넌트 경계."""
+    _seed_daily(session_factory)
+    db = session_factory()
+    for d in range(30):
+        row = _row(date(2026, 11, 1) + timedelta(d), 9e9, 1, 1)
+        row.company_id = 2
+        db.add(row)
+    db.commit()
+    db.close()
+
+    cost = _by_metric(_summary(client))["cost"]
+    assert all(b["high"] < 1e8 for b in cost["band"])
+
+
+def test_text_for_an_event_that_already_ended_and_for_several_events():
+    from app.services.insight.baseline import Event
+    from app.services.insight.wording import usual_range_text
+
+    past = Event(
+        start=date(2026, 11, 3),
+        detected=date(2026, 11, 6),
+        end=date(2026, 11, 12),
+        direction=-1,
+        mean_z=-4.2,
+    )
+    later = Event(
+        start=date(2026, 11, 20),
+        detected=date(2026, 11, 23),
+        end=date(2026, 11, 30),
+        direction=1,
+        mean_z=3.4,
+    )
+
+    assert (
+        usual_range_text("out", [past], lambda e: False)
+        == "11월 3일 ~ 11월 12일 평소보다 낮았음"
+    )
+    assert (
+        usual_range_text("out", [past, later], lambda e: e is later)
+        == "11월 20일부터 평소보다 높음 (이 달 2건)"
+    )

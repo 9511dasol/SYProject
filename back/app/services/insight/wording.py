@@ -6,9 +6,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import date
 
+from app.services.insight.baseline import Event
 from app.services.insight.change_start import ChangeStart
 from app.services.insight.decomposition import Cell, Factor, Target
 from app.services.insight.seasonal import SeasonalAdjustment, SeasonalGrade
@@ -149,6 +150,34 @@ def seasonal_text(metric: str, s: SeasonalAdjustment, base_label: str = "전월"
     low, high = s.usual_range
     where = "안" if s.in_usual_range else "밖"
     return f"{text} 과거 같은 시기 범위({signed_pct(low)} ~ {signed_pct(high)}) {where}입니다."
+
+
+# ── 평소 범위 (B5) ───────────────────────────────────────────────────────────
+
+METRIC_NAMES: dict[str, str] = {
+    "impressions": "노출",
+    "clicks": "클릭",
+    "cost": "광고비",
+    "total_conv": "전환수",
+    "revenue": "매출",
+}
+
+
+def usual_range_text(status: str, events: Sequence[Event], ongoing: Callable[[Event], bool]) -> str:
+    """KPI 배지 옆 한 줄 — "11월 18일부터 평소보다 높음" · "평소 범위 안" · "기록 부족".
+
+    이 달에 사건이 여럿이면 가장 최근 것을 말하고 건수를 덧붙인다.
+    """
+    if status == "insufficient":
+        return "기록 부족 — 평소 범위를 만들 일별 기록이 모자랍니다"
+    if not events:
+        return "평소 범위 안"
+    e = events[-1]
+    if ongoing(e):
+        text = f"{day_text(e.start)}부터 평소보다 {'높음' if e.direction > 0 else '낮음'}"
+    else:
+        text = f"{day_text(e.start)} ~ {day_text(e.end)} 평소보다 {'높았음' if e.direction > 0 else '낮았음'}"
+    return text if len(events) == 1 else f"{text} (이 달 {len(events)}건)"
 
 
 TEMPLATE_HELPERS = {

@@ -1,4 +1,5 @@
 import type { RowPendingStatus } from '@/hooks/usePendingRows';
+import type { MetricUsualRange } from '@/types/marketing';
 import type { Delta } from './compare';
 
 /**
@@ -67,12 +68,48 @@ export function DeltaChip({ name, delta }: { name?: string; delta: Delta | null 
 
 // ── KPI 카드 ─────────────────────────────────────────────────────────────────
 
+/**
+ * KPI 카드의 "평소 범위 안/밖" 배지 (기능 B).
+ *
+ * 밖이면 언제부터인지를 함께 쓴다 — "평소와 다르다"만으로는 무엇을 확인할지 알 수 없다.
+ * 판정은 7일 평균이 사흘 이어서 평소를 벗어났을 때라, 하루 튄 날로는 밖이 되지 않는다.
+ */
+export function UsualRangeBadge({ range }: { range: MetricUsualRange }) {
+  if (range.status === 'insufficient') {
+    return (
+      <span className="text-[11px] text-fg-subtle" title={range.text}>
+        <i className="bx bx-info-circle mr-0.5 align-[-1px]" aria-hidden />
+        기록 부족
+      </span>
+    );
+  }
+  if (range.status === 'in') {
+    return (
+      <span className="badge badge-neutral w-fit">
+        <i className="bx bx-check" aria-hidden />
+        평소 범위 안
+      </span>
+    );
+  }
+  const up = range.events.at(-1)?.direction === 1;
+  return (
+    <span className="flex flex-col gap-0.5">
+      <span className="badge badge-warn w-fit">
+        <i className={`bx ${up ? 'bx-trending-up' : 'bx-trending-down'}`} aria-hidden />
+        평소 범위 밖
+      </span>
+      <span className="text-[11px] text-fg-muted">{range.text}</span>
+    </span>
+  );
+}
+
 export function KpiCard({
   label,
   value,
   sub,
   deltas,
   warning,
+  usual,
 }: {
   label: string;
   value: string;
@@ -85,6 +122,8 @@ export function KpiCard({
    * 지나가므로 숫자 바로 옆에서도 한 번 말해 준다.
    */
   warning?: string;
+  /** 평소 범위 판정(기능 B) — 광고비·클릭·매출 카드에만, 플래그가 켜져 있을 때만 내려온다 */
+  usual?: MetricUsualRange;
 }) {
   return (
     <div
@@ -114,6 +153,11 @@ export function KpiCard({
         </span>
       )}
       {deltas && <span className="flex flex-wrap gap-x-2 gap-y-0.5 mt-0.5">{deltas}</span>}
+      {usual && (
+        <span className="mt-1">
+          <UsualRangeBadge range={usual} />
+        </span>
+      )}
     </div>
   );
 }
