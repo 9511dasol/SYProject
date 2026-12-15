@@ -6,10 +6,13 @@
 """
 
 import random
+import sys
 from datetime import date, timedelta
+from pathlib import Path
 
 import pytest
 
+from app.services.insight import baseline
 from app.services.insight.baseline import (
     MIN_RECORD_DAYS,
     WINDOW_DAYS,
@@ -233,3 +236,104 @@ def test_gaps_in_rows_count_as_zero_spend():
     event = _first_after(detect_events(days), -1)
     assert event is not None
     assert abs((event.start - CHANGE_DAY).days) <= 1
+
+
+# ── B3 — 원형과의 일치 · 잡음 큰 계열의 한계 · 배율 무관 ──────────────────────
+
+_PROTOTYPE_DIR = Path(__file__).resolve().parents[1] / "scripts" / "insight"
+
+
+def _prototype():
+    """scripts/insight/_common.py — 소급 검증(B4)이 쓰는 원형. app 을 import 하지 않는다."""
+    sys.path.insert(0, str(_PROTOTYPE_DIR))
+    try:
+        import _common
+    finally:
+        sys.path.remove(str(_PROTOTYPE_DIR))
+    return _common
+
+
+@pytest.mark.parametrize(
+    ("seed", "noise", "change"), [(0, 0.08, -0.28), (7, 0.20, 0.0), (11, 0.20, 0.4)]
+)
+def test_weekly_z_matches_the_prototype_when_nothing_is_clipped(
+    monkeypatch, seed, noise, change
+):
+    """제품 코드가 원형 zscores_weekly 와 같은 점수를 내는지 — 소급 검증(B4)을 원형 스크립트로
+    돌린 결과를 제품에 그대로 옮겨 말할 수 있으려면 둘이 같아야 한다.
+
+    차이는 하루 튄 값 자르기 하나뿐이라, 자르기를 끄면 소수점까지 같아야 한다.
+    """
+    import pandas as pd
+
+    monkeypatch.setattr(baseline, "SPIKE_CLIP_Z", float("inf"))
+    days = _series(seed, noise, change)
+    ours = dict(weekly_z(days))
+
+    s = pd.Series([v for _, v in days], index=pd.to_datetime([d for d, _ in days]))
+    theirs = {ts.date(): z for ts, z in _prototype().zscores_weekly(s).items()}
+
+    assert ours.keys() == theirs.keys()
+    for d, z in theirs.items():
+        assert ours[d] == pytest.approx(z, rel=1e-9, abs=1e-9), d
+
+
+def test_clipping_changes_nothing_on_ordinary_days():
+    """평범한 계열에서는 자르기가 점수를 바꾸지 않는다 — 원형과 달라지는 건 튄 날이 있을 때뿐."""
+    days = _series(3, 0.08, -0.28)
+    clipped = weekly_z(days)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(baseline, "SPIKE_CLIP_Z", float("inf"))
+        assert weekly_z(days) == clipped
+
+
+def test_scale_does_not_change_events():
+    """z 는 배율과 무관하다 — 개발 DB(배율 적용)와 운영 DB의 판정이 같아야 한다(B4 전제)."""
+    days = _series(2, 0.08, -0.28)
+    scaled = [(d, v * 37.5) for d, v in days]
+    assert detect_events(scaled) == detect_events(days)
+
+
+def test_event_dates_are_ordered():
+    for seed in range(10):
+        for e in detect_events(_series(seed, 0.20, -0.4)):
+            assert e.start <= e.detected <= e.end
+            assert e.direction in (1, -1)
+            assert (e.mean_z > 0) == (e.direction > 0)
+
+
+# 잡음이 큰 계열(±20%) — 알려진 한계를 수치로 고정해 둔다. 판정 규칙을 바꾸면 여기가
+# 먼저 움직이므로, 좋아졌는지 나빠졌는지 바로 보인다 (값은 가상 계열 20·40개 실측).
+
+
+def test_noisy_series_catches_a_large_drop_within_seven_days():
+    """잡음 ±20% · 40% 하락 — 20개 모두 7일 안 탐지, 시작일 ±1일."""
+    for seed in range(20):
+        event = _first_after(detect_events(_series(seed, 0.20, -0.40)), -1)
+        assert event is not None, f"seed {seed}"
+        assert (event.detected - CHANGE_DAY).days <= 7, f"seed {seed}"
+        assert abs((event.start - CHANGE_DAY).days) <= 1, f"seed {seed}"
+
+
+def test_noisy_series_misses_some_28_percent_drops():
+    """잡음 ±20% · 28% 하락은 20개 중 3개를 놓친다(실측). D8 제안 기준 "28% 하락 7일 안"은
+    잡음 ±8% 계열 기준이고, 잡음 큰 매체에서는 다 채우지 못한다 — 그 한계를 숨기지 않는다."""
+    found = [
+        _first_after(detect_events(_series(seed, 0.20, -0.28)), -1)
+        for seed in range(20)
+    ]
+    caught = [e for e in found if e is not None]
+    assert len(caught) >= 16
+    assert all((e.detected - CHANGE_DAY).days <= 10 for e in caught)
+
+
+def test_noisy_normal_series_false_event_rate():
+    """잡음 ±20% 정상 계열 40개 — 헛판정은 계열당 월 0.25건 이하(실측 약 0.16건).
+
+    계정 전체 지표 3개면 월 0.5건 안팎 — D8 제안 기준(계정 전체 알림 월 2건 이하) 안이다.
+    실데이터 빈도는 B4 에서 확인한다.
+    """
+    series = [_series(seed, 0.20, n_after=20) for seed in range(40)]
+    events = sum(len(detect_events(s)) for s in series)
+    judged_days = sum(len(weekly_z(s)) for s in series)
+    assert events / (judged_days / 30) <= 0.25
