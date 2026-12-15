@@ -363,10 +363,39 @@ function FilterChip({
   );
 }
 
+type ToleranceMode = RankWatch['tolerance_mode'];
+
+/**
+ * 허용 오차 자동 모드(기능 B) — 서버(rank_monitor_service)의 값과 같아야 한다.
+ * 순위 기록이 이보다 적으면 자동을 골라도 0.5로 판정한다.
+ */
+const AUTO_TOLERANCE_MIN_RECORDS = 14;
+const AUTO_FALLBACK_TOLERANCE = 0.5;
+
+/** "±0.42" — 자동값은 소수가 길어 둘째 자리까지만 */
+function toleranceText(v: number): string {
+  return `±${Number(v.toFixed(2))}`;
+}
+
+/**
+ * 자동 모드의 현재 상태 한 줄 — 등록 화면(감시 없음)과 수정·목록(감시 있음)이 같이 쓴다.
+ * 기록이 모자라 아직 0.5로 판정 중이면 그 사실과 언제 바뀌는지를 말한다.
+ */
+function autoToleranceNote(watch?: RankWatch): string {
+  if (!watch) {
+    return `새 키워드는 기록이 없어 처음에는 ${AUTO_FALLBACK_TOLERANCE}로 판정하고, 순위 기록이 ${AUTO_TOLERANCE_MIN_RECORDS}건 쌓이면 자동으로 전환됩니다.`;
+  }
+  if (watch.tolerance_records < AUTO_TOLERANCE_MIN_RECORDS) {
+    return `순위 기록 ${watch.tolerance_records}건 — ${AUTO_TOLERANCE_MIN_RECORDS}건이 쌓이면 자동으로 전환됩니다. 그때까지는 ${AUTO_FALLBACK_TOLERANCE}로 판정합니다.`;
+  }
+  return `지금 자동값 ${toleranceText(watch.effective_tolerance)} — 최근 순위 ${watch.tolerance_records}건의 평소 변동폭입니다.`;
+}
+
 /** 등록·수정 모달이 공유하는 감시 설정 입력값 — 숫자는 검증 전까지 문자열로 둔다 */
 interface WatchSettingsForm {
   targetRank: string;
   tolerance: string;
+  toleranceMode: ToleranceMode;
   breachesRequired: string;
   cooldownHours: string;
   alertOnNoImpression: boolean;
@@ -384,6 +413,8 @@ const EMPTY_FORM: RegisterForm = {
   device: 'all',
   targetRank: '3',
   tolerance: '0.5',
+  // 기본은 지금과 같은 직접 입력 0.5 (기획 4-4)
+  toleranceMode: 'manual',
   breachesRequired: '2',
   cooldownHours: '24',
   alertOnNoImpression: true,
@@ -398,6 +429,7 @@ function parseWatchSettings(form: WatchSettingsForm):
       values: {
         target_rank: number;
         tolerance: number;
+        tolerance_mode: ToleranceMode;
         breaches_required: number;
         cooldown_hours: number;
         alert_on_no_impression: boolean;
@@ -411,6 +443,7 @@ function parseWatchSettings(form: WatchSettingsForm):
   if (!Number.isFinite(targetRank) || targetRank < 1 || targetRank > 100) {
     return { error: '목표 순위는 1~100 사이 숫자여야 합니다.' };
   }
+  // 자동 모드에서도 직접 입력값은 그대로 보낸다 — 다시 직접 입력으로 돌아올 때 쓰인다
   if (!Number.isFinite(tolerance) || tolerance < 0 || tolerance > 20) {
     return { error: '허용 오차는 0~20 사이 숫자여야 합니다.' };
   }
@@ -425,6 +458,7 @@ function parseWatchSettings(form: WatchSettingsForm):
     values: {
       target_rank: targetRank,
       tolerance,
+      tolerance_mode: form.toleranceMode,
       breaches_required: breachesRequired,
       cooldown_hours: cooldownHours,
       alert_on_no_impression: form.alertOnNoImpression,
@@ -437,10 +471,13 @@ function parseWatchSettings(form: WatchSettingsForm):
 function WatchSettingsFields({
   form,
   onChange,
+  watch,
   children,
 }: {
   form: WatchSettingsForm;
   onChange: (patch: Partial<WatchSettingsForm>) => void;
+  /** 수정 모달에서만 — 자동 모드의 지금 값·기록 수를 보여 준다 */
+  watch?: RankWatch;
   children?: React.ReactNode;
 }) {
   return (
@@ -463,16 +500,38 @@ function WatchSettingsFields({
         value={form.targetRank}
         onChange={(e) => onChange({ targetRank: e.target.value })}
       />
-      <Input
-        label="허용 오차"
-        type="number"
-        min={0}
-        max={20}
-        step={0.5}
-        value={form.tolerance}
-        onChange={(e) => onChange({ tolerance: e.target.value })}
-        hint="목표 3위·오차 0.5면 3.5위까지는 정상"
-      />
+      <Select
+        label="허용 오차 방식"
+        value={form.toleranceMode}
+        onChange={(e) => onChange({ toleranceMode: e.target.value as ToleranceMode })}
+        hint={
+          form.toleranceMode === 'auto'
+            ? '키워드마다 최근 30건 순위의 평소 변동폭으로 정합니다 (0.3~2.0)'
+            : '모든 키워드에 같은 값을 씁니다'
+        }
+      >
+        <option value="manual">직접 입력</option>
+        <option value="auto">자동 — 평소 변동폭</option>
+      </Select>
+      {form.toleranceMode === 'auto' ? (
+        // 자동이면 입력칸 대신 지금 상태를 말한다. 안정적인 키워드는 좁게(작은 하락도
+        // 잡고), 늘 출렁이는 키워드는 넓게(매일 오는 헛알림을 줄인다) 잡힌다.
+        <div className="text-xs text-fg-muted rounded-lg bg-surface-2 border border-border px-3 py-2 self-end leading-relaxed">
+          <i className="bx bx-info-circle mr-1 align-[-1px] text-primary" aria-hidden />
+          {autoToleranceNote(watch)}
+        </div>
+      ) : (
+        <Input
+          label="허용 오차"
+          type="number"
+          min={0}
+          max={20}
+          step={0.5}
+          value={form.tolerance}
+          onChange={(e) => onChange({ tolerance: e.target.value })}
+          hint="목표 3위·오차 0.5면 3.5위까지는 정상"
+        />
+      )}
       <Input
         label="연속 이탈 기준 (회)"
         type="number"
@@ -634,13 +693,7 @@ export default function RankMonitorClient() {
     }
     setFormError(null);
     create.mutate(
-      // 허용 오차 방식 선택(직접 입력 / 자동)은 B8 에서 화면에 붙는다 — 그때까지는 지금과 같은 직접 입력
-      keywords.map((keyword) => ({
-        keyword,
-        device: form.device,
-        tolerance_mode: 'manual' as const,
-        ...parsed.values,
-      })),
+      keywords.map((keyword) => ({ keyword, device: form.device, ...parsed.values })),
     );
   };
 
@@ -650,6 +703,7 @@ export default function RankMonitorClient() {
     setEditForm({
       targetRank: String(w.target_rank),
       tolerance: String(w.tolerance),
+      toleranceMode: w.tolerance_mode,
       breachesRequired: String(w.breaches_required),
       cooldownHours: String(w.cooldown_hours),
       alertOnNoImpression: w.alert_on_no_impression,
@@ -853,7 +907,11 @@ export default function RankMonitorClient() {
       cell: (w) => {
         const target = (
           <>
-            목표 {w.target_rank}위{w.effective_tolerance > 0 && ` (±${Number(w.effective_tolerance.toFixed(2))})`}
+            목표 {w.target_rank}위
+            {w.effective_tolerance > 0 && ` (${toleranceText(w.effective_tolerance)}`}
+            {w.tolerance_mode === 'auto' &&
+              (w.tolerance_records < AUTO_TOLERANCE_MIN_RECORDS ? ' · 자동 대기' : ' · 자동')}
+            {w.effective_tolerance > 0 && ')'}
           </>
         );
         if (!w.latest) {
@@ -1346,9 +1404,10 @@ export default function RankMonitorClient() {
             <WatchSettingsFields
               form={editForm}
               onChange={(patch) => setEditForm((f) => (f ? { ...f, ...patch } : f))}
+              watch={editWatch ?? undefined}
             />
             <p className="text-xs text-fg-subtle">
-              판정 기준(목표 순위·허용 오차·연속 이탈)을 바꾸면 연속 이탈 횟수가 새 기준으로
+              판정 기준(목표 순위·허용 오차·방식·연속 이탈)을 바꾸면 연속 이탈 횟수가 새 기준으로
               즉시 다시 계산됩니다. 쌓인 순위 이력은 그대로 유지됩니다.
             </p>
             {editError && (
@@ -1367,7 +1426,9 @@ export default function RankMonitorClient() {
             <>
               {detailWatch.keyword}
               <span className="text-xs font-normal text-fg-subtle">
-                {DEVICE_LABELS[detailWatch.device]} · 목표 {detailWatch.target_rank}위
+                {DEVICE_LABELS[detailWatch.device]} · 목표 {detailWatch.target_rank}위 · 허용 오차{' '}
+                {toleranceText(detailWatch.effective_tolerance)}
+                {detailWatch.tolerance_mode === 'auto' && ' (자동)'}
               </span>
             </>
           )
