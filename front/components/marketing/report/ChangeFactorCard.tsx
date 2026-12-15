@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useMemo, useState } from 'react';
 import MetricToggle from '@/components/charts/MetricToggle';
 import Alert from '@/components/ui/Alert';
@@ -9,6 +10,7 @@ import { mediaLabel } from '@/lib/marketingMeta';
 import type { ComparePeriod, Decomposition, DecompositionCell } from '@/types/marketing';
 import {
   BREAKDOWN_VIEWS,
+  FACTOR_SHORTCUTS,
   TARGET_NAMES,
   amountText,
   cellName,
@@ -211,15 +213,77 @@ function FactorList({
       {cells.length === 0 ? (
         <p className="text-xs text-fg-subtle">없음</p>
       ) : (
-        <ol className="space-y-1">
+        <ol className="space-y-2">
           {cells.map((c, i) => (
-            <li key={`${c.media}-${c.factor}`} className="flex items-baseline gap-2 text-sm">
-              <span className="w-4 shrink-0 text-xs text-fg-subtle tabular-nums">{i + 1}</span>
-              <span className="flex-1 min-w-0 truncate text-fg-body">{cellName(c)}</span>
-              <span className="shrink-0 font-semibold text-fg tabular-nums">{amountText(c.amount, d.target)}</span>
+            <li key={`${c.media}-${c.factor}`} className="text-sm">
+              <div className="flex items-baseline gap-2">
+                <span className="w-4 shrink-0 text-xs text-fg-subtle tabular-nums">{i + 1}</span>
+                <span className="flex-1 min-w-0 truncate text-fg-body">{cellName(c)}</span>
+                <span className="shrink-0 font-semibold text-fg tabular-nums">{amountText(c.amount, d.target)}</span>
+              </div>
+              <FactorDetail cell={c} />
             </li>
           ))}
         </ol>
+      )}
+    </div>
+  );
+}
+
+/**
+ * 요인 한 줄 아래의 "언제부터 · 어디서 확인 · 무엇을 물을지 · 어디서 손볼지".
+ *
+ * 변화 시작일(A13)은 일별 값이 계단처럼 바뀐 날이 뚜렷할 때만 서버가 준다. 그 날짜와
+ * 확인할 매체 메뉴, 고객사에 그대로 보낼 확인 질문(A14)을 붙인다 — 광고 계정이 고객사
+ * 소유라 담당자도 설정 변경을 직접 볼 수 없는 경우가 많기 때문이다.
+ */
+function FactorDetail({ cell }: { cell: DecompositionCell }) {
+  const st = cell.change_start;
+  const shortcuts = FACTOR_SHORTCUTS[cell.factor] ?? [];
+  const [copied, setCopied] = useState(false);
+  if (!st && shortcuts.length === 0) return null;
+
+  async function copyQuestion(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      /* clipboard 접근 불가 환경 무시 — 질문 문장은 화면에 그대로 보인다 */
+    }
+  }
+
+  return (
+    <div className="ml-6 mt-1 space-y-1 text-[11px] leading-relaxed">
+      {st && (
+        <>
+          <p className="text-fg-muted tabular-nums">
+            <i className="bx bx-calendar-event mr-1 align-[-1px]" aria-hidden />
+            {st.text}
+            <span className="text-fg-subtle"> · 확인할 곳: {st.history_hint}</span>
+          </p>
+          <div className="flex items-start gap-1.5">
+            <p className="flex-1 min-w-0 text-fg-subtle">“{st.question}”</p>
+            <button
+              type="button"
+              onClick={() => copyQuestion(st.question)}
+              className="shrink-0 inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-fg-muted hover:bg-surface-3 hover:text-fg"
+              aria-label="고객사 확인 질문 복사"
+            >
+              <i className={`bx ${copied ? 'bx-check' : 'bx-copy'}`} aria-hidden />
+              {copied ? '복사됨' : '질문 복사'}
+            </button>
+          </div>
+        </>
+      )}
+      {shortcuts.length > 0 && (
+        <p className="flex flex-wrap gap-x-2">
+          {shortcuts.map((s) => (
+            <Link key={s.href} href={s.href} className="text-primary hover:underline">
+              {s.label} <i className="bx bx-right-arrow-alt align-[-1px]" aria-hidden />
+            </Link>
+          ))}
+        </p>
       )}
     </div>
   );

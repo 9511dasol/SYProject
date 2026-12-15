@@ -125,6 +125,7 @@ def test_summary_mom_block_carries_decomposition_that_sums_to_change(
             "label": "중단 매체",
             "amount": -2_000_000,
             "small_sample": False,
+            "change_start": None,  # 중단 매체는 일별 계단을 찾지 않는다
         }
     ]
     assert d["drags"] and all(c["amount"] < 0 for c in d["drags"])
@@ -220,3 +221,48 @@ def test_period_comparison_carries_mom_and_yoy_breakdowns(session_factory):
     assert cmp.breakdown.decomposition.change == -2_000_000
     assert cmp.yoy_breakdown.decomposition.change == 1_000_000
     assert cmp.breakdown.decomposition.reason is not TargetReason.REVENUE_NOT_COLLECTED
+
+
+def test_summary_top_factor_carries_change_start_and_question(client, session_factory):
+    """구글DA 클릭률이 9월 28일 하루 사이 내려앉은 실사례 모양 — 날짜·질문·메뉴가 실린다(A13·A14)."""
+    from datetime import timedelta
+
+    day = date(2026, 9, 1)
+    db = session_factory()
+    while day < date(2026, 11, 1):
+        ctr = 0.045 if day < date(2026, 9, 28) else 0.008
+        clk = round(20_000 * ctr)
+        db.add(
+            MarketingData(
+                company_id=1,
+                report_date=day,
+                campaign_type="구글DA",
+                impressions=20_000,
+                clicks=clk,
+                cost=200_000,
+                conversions=0,
+                conversion_revenue=clk * 0.05 * 100_000,
+                signup=0.0,
+                purchase=clk * 0.05,
+                apply=0.0,
+            )
+        )
+        day += timedelta(days=1)
+    _add(session_factory, 2025, 10, "구글DA")  # 전년 동월 — 이쪽에는 날짜가 없어야 한다
+    db.commit()
+    db.close()
+
+    body = _summary(client)
+    top = body["compare_mom"]["decomposition"]["drags"][0]
+
+    assert (top["media"], top["factor"]) == ("구글DA", "ctr")
+    st = top["change_start"]
+    assert st["day"] == "2026-09-28"
+    assert st["text"] == "9월 28일부터 약 4.5% → 0.80%"
+    assert (
+        st["question"]
+        == "9월 28일 전후로 구글DA 캠페인의 소재·타겟·노출 위치를 바꾸셨나요?"
+    )
+    assert st["history_hint"] == "Google Ads › 캠페인 › 변경 내역"
+    yoy = body["compare_yoy"]["decomposition"]
+    assert all(c["change_start"] is None for c in yoy["drags"] + yoy["supports"])

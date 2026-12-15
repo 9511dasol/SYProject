@@ -2280,6 +2280,27 @@ export interface components {
             total_conv: number;
         };
         /**
+         * ChangeStartOut
+         * @description 요인의 변화 시작일(A13)과 고객사 확인 질문(A14). 계단 변화가 뚜렷할 때만 있다.
+         */
+        ChangeStartOut: {
+            /** After */
+            after: number;
+            /** Before */
+            before: number;
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /** History Hint */
+            history_hint: string;
+            /** Question */
+            question: string;
+            /** Text */
+            text: string;
+        };
+        /**
          * CollectResponse
          * @description API 자동 수집 결과 — 화면이 "받아왔는지"를 바로 알 수 있게.
          */
@@ -2520,6 +2541,7 @@ export interface components {
         DecompositionCell: {
             /** Amount */
             amount: number;
+            change_start?: components["schemas"]["ChangeStartOut"] | null;
             factor: components["schemas"]["Factor"];
             /** Label */
             label: string;

@@ -100,14 +100,16 @@ def test_prompt_lists_factors_in_contribution_order(breakdown):
 
     assert "## 변동 요인" in prompt
     assert "89,000,000원 → 69,000,000원 (-20,000,000원)" in prompt
-    rows = re.findall(r"^\| 끌어내린 요인 \| (\d) \| (.+?) \| (.+?) \|$", prompt, re.M)
-    assert [(name, amount) for _, name, amount in rows] == [
+    rows = re.findall(
+        r"^\| 끌어내린 요인 \| (\d) \| (.+?) \| (.+?) \| (.+?) \|$", prompt, re.M
+    )
+    assert [(name, amount) for _, name, amount, _ in rows] == [
         (f"{c.media} {c.label}", amount_text(c.amount, d.target)) for c in d.drags()
     ]
     assert rows[1][1] == "카카오SA 중단 매체"
     assert len(re.findall(r"^\| 받쳐 준 요인 \|", prompt, re.M)) == 2
     # 마크다운 표는 앞에 빈 줄이 있어야 표로 읽힌다
-    assert "\n\n| 구분 | 순위 | 요인 | 기여액 |" in prompt
+    assert "\n\n| 구분 | 순위 | 요인 | 기여액 | 변화 시작 |" in prompt
     assert "배분 효과" in prompt and "효율 효과" in prompt
 
 
@@ -207,3 +209,20 @@ def test_mail_names_the_actual_month_when_prev_is_substituted(breakdown):
 )
 def test_amount_text(amount, target, expected):
     assert amount_text(amount, target) == expected
+
+
+def test_change_start_reaches_prompt_and_mail_with_same_text(breakdown):
+    from datetime import date
+
+    from app.services.insight.change_start import ChangeStart
+    from app.services.insight.wording import change_start_text
+
+    top = breakdown.decomposition.drags()[0]
+    st = ChangeStart(day=date(2026, 9, 28), before=0.0446, after=0.0079)
+    b = dataclasses.replace(breakdown, change_starts={(top.media, top.factor): st})
+    c = _comparison(breakdown=b)
+    text = change_start_text(top.factor, st)
+
+    assert f"| {text} |" in _prompt(c)
+    assert text in _mail(c)
+    assert "날짜 전후를 찾아보세요" in _mail(c)

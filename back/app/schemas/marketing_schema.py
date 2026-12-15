@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from enum import Enum
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
 
+from app.services.insight import wording
+from app.services.insight.change_start import ChangeStart
 from app.services.insight.decomposition import Cell, Factor, Target, TargetReason
 
 if TYPE_CHECKING:
@@ -49,6 +51,17 @@ class RowDiff(BaseModel):
     updated: list[str] = []
 
 
+class ChangeStartOut(BaseModel):
+    """요인의 변화 시작일(A13)과 고객사 확인 질문(A14). 계단 변화가 뚜렷할 때만 있다."""
+
+    day: date  # 이날부터 달라졌다
+    before: float  # 앞 구간 수준(요인 단위 — 비율·원)
+    after: float
+    text: str  # "9월 28일부터 약 4.5% → 0.79%"
+    question: str  # "9월 28일 전후로 구글DA 캠페인의 소재·타겟·노출 위치를 바꾸셨나요?"
+    history_hint: str  # 그 날짜를 찾아볼 매체 메뉴 — "Google Ads › 캠페인 › 변경 내역"
+
+
 class DecompositionCell(BaseModel):
     """매체 × 요인 한 칸. amount 는 분해 대상 단위(target 이 revenue 면 원, conversions 면 건)."""
 
@@ -57,6 +70,7 @@ class DecompositionCell(BaseModel):
     label: str  # "노출 단가" 등 화면 표시 이름
     amount: float
     small_sample: bool  # 표본 적음 — 상위 요인(drags·supports)에서 빠진다
+    change_start: ChangeStartOut | None = None  # 상위 요인만, 찾았을 때만
 
 
 class RoasSplitOut(BaseModel):
@@ -90,6 +104,11 @@ class Decomposition(BaseModel):
     @classmethod
     def from_breakdown(cls, breakdown: ChangeBreakdown) -> Decomposition:
         d = breakdown.decomposition
+        starts = breakdown.change_starts
+
+        def _cell(c: Cell) -> DecompositionCell:
+            return _cell_out(c, starts.get((c.media, c.factor)))
+
         inflow, click_value, other = d.group_totals()
         r = breakdown.roas
         return cls(
@@ -120,13 +139,25 @@ class Decomposition(BaseModel):
         )
 
 
-def _cell(c: Cell) -> DecompositionCell:
+def _cell_out(c: Cell, start: ChangeStart | None) -> DecompositionCell:
     return DecompositionCell(
         media=c.media,
         factor=c.factor,
         label=c.label,
         amount=c.amount,
         small_sample=c.small_sample,
+        change_start=(
+            ChangeStartOut(
+                day=start.day,
+                before=start.before,
+                after=start.after,
+                text=wording.change_start_text(c.factor, start),
+                question=wording.confirm_question(c.media, c.factor, start),
+                history_hint=wording.change_history_hint(c.media),
+            )
+            if start
+            else None
+        ),
     )
 
 

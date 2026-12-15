@@ -12,13 +12,15 @@
 {% set drags = d.drags() %}
 {% set supports = d.supports() %}
 {% if drags or supports %}
-| 구분 | 순위 | 요인 | 기여액 |
-|------|------|------|--------|
+| 구분 | 순위 | 요인 | 기여액 | 변화 시작 |
+|------|------|------|--------|-----------|
 {% for cell in drags %}
-| 끌어내린 요인 | {{ loop.index }} | {{ cell_name(cell) }} | {{ amount_text(cell.amount, d.target) }} |
+{% set st = b.change_starts.get((cell.media, cell.factor)) %}
+| 끌어내린 요인 | {{ loop.index }} | {{ cell_name(cell) }} | {{ amount_text(cell.amount, d.target) }} | {{ change_start_text(cell.factor, st) if st else "-" }} |
 {% endfor %}
 {% for cell in supports %}
-| 받쳐 준 요인 | {{ loop.index }} | {{ cell_name(cell) }} | {{ amount_text(cell.amount, d.target) }} |
+{% set st = b.change_starts.get((cell.media, cell.factor)) %}
+| 받쳐 준 요인 | {{ loop.index }} | {{ cell_name(cell) }} | {{ amount_text(cell.amount, d.target) }} | {{ change_start_text(cell.factor, st) if st else "-" }} |
 {% endfor %}
 {% else %}
 - 표본이 충분한 요인이 없습니다.
@@ -69,7 +71,7 @@
 {% if c.breakdown %}
 
 ## 변동 요인 (기여도 분해)
-매체별 증감을 광고비 × 노출 단가 × 클릭률 × 전환율 × 객단가로 나눈 값입니다. 요인 기여액을 모두 더하면 실제 증감과 같습니다. 표본이 적은 칸(클릭 30 미만·전환 10 미만)은 순위에서 뺐습니다.
+매체별 증감을 광고비 × 노출 단가 × 클릭률 × 전환율 × 객단가로 나눈 값입니다. 요인 기여액을 모두 더하면 실제 증감과 같습니다. 표본이 적은 칸(클릭 30 미만·전환 10 미만)은 순위에서 뺐습니다. `변화 시작`은 일별 값이 계단처럼 바뀐 날이며, 뚜렷한 날이 없으면 `-`입니다.
 
 ### {% if c.prev_is_exact %}전월 대비{% else %}{{ c.prev_year }}년 {{ c.prev_month }}월 대비{% endif %}
 

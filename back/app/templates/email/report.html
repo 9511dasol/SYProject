@@ -126,8 +126,9 @@
         {% if drags %}
         <tr><td class="factor-group" colspan="2">끌어내린 요인</td></tr>
         {% for cell in drags %}
+        {% set st = c.breakdown.change_starts.get((cell.media, cell.factor)) %}
         <tr>
-          <td><strong>{{ cell.media }}</strong> {{ cell.label }}</td>
+          <td><strong>{{ cell.media }}</strong> {{ cell.label }}{% if st %}<br/><span class="muted" style="font-size:11px">{{ change_start_text(cell.factor, st) }}</span>{% endif %}</td>
           <td class="num down">{{ amount_text(cell.amount, d.target) }}</td>
         </tr>
         {% endfor %}
@@ -135,8 +136,9 @@
         {% if supports %}
         <tr><td class="factor-group" colspan="2">받쳐 준 요인</td></tr>
         {% for cell in supports %}
+        {% set st = c.breakdown.change_starts.get((cell.media, cell.factor)) %}
         <tr>
-          <td><strong>{{ cell.media }}</strong> {{ cell.label }}</td>
+          <td><strong>{{ cell.media }}</strong> {{ cell.label }}{% if st %}<br/><span class="muted" style="font-size:11px">{{ change_start_text(cell.factor, st) }}</span>{% endif %}</td>
           <td class="num up">{{ amount_text(cell.amount, d.target) }}</td>
         </tr>
         {% endfor %}
@@ -145,7 +147,7 @@
     </table>
     <p class="rank-note">
       매체별 증감을 광고비 · 노출 단가 · 클릭률 · 전환율 · 객단가로 나눈 값으로, 요인을 모두 더하면 실제 증감과 같습니다.
-      요인이 <strong>왜</strong> 움직였는지는 매체 변경 내역에서 확인이 필요합니다. 표본이 적은 매체(클릭 30 미만·전환 10 미만)는 순위에서 뺐습니다.
+      요인이 <strong>왜</strong> 움직였는지는 매체 변경 내역에서 확인이 필요합니다{% if c.breakdown.change_starts %} — 요인 아래 날짜 전후를 찾아보세요{% endif %}. 표본이 적은 매체(클릭 30 미만·전환 10 미만)는 순위에서 뺐습니다.
     </p>
   </div>
   {% endif %}

@@ -222,6 +222,35 @@ export function mediaFactorTable(d: Decomposition): {
   };
 }
 
+// ── 요인별 바로가기 (A7) ──────────────────────────────────────────────────────
+
+export interface Shortcut {
+  href: string;
+  label: string;
+}
+
+/**
+ * 요인이 곧 담당 업무라, 같은 서비스 안에서 바로 손볼 화면으로 잇는다(기획 3-2 표).
+ * 노출 단가가 끌어내렸으면 순위가 밀렸는지, 클릭률이면 소재가 힘을 잃었는지를 본다.
+ */
+export const FACTOR_SHORTCUTS: Partial<Record<DecompositionFactor, Shortcut[]>> = {
+  imp_per_cost: [{ href: '/rank-monitor', label: '순위 모니터링' }],
+  ctr: [
+    { href: '/image-filter', label: '이미지 정제' },
+    { href: '/heading-suggest', label: '헤딩 문구 추천' },
+  ],
+};
+
+/** 요인 하나의 기여액 합 — media 를 주면 그 매체만. 칸이 없으면 null */
+export function factorContribution(
+  d: Decomposition,
+  factor: DecompositionFactor,
+  media?: string,
+): number | null {
+  const cells = d.cells.filter((c) => c.factor === factor && (media === undefined || c.media === media));
+  return cells.length ? cells.reduce((sum, c) => sum + c.amount, 0) : null;
+}
+
 /** 비교 기준 대비 증감률(%) — 기준이 0이면 null */
 export function changeRate(d: Decomposition): number | null {
   return d.prev_total ? d.change / d.prev_total : null;

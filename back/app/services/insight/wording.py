@@ -6,7 +6,11 @@
 
 from __future__ import annotations
 
-from app.services.insight.decomposition import Cell, Target
+from collections.abc import Callable
+from datetime import date
+
+from app.services.insight.change_start import ChangeStart
+from app.services.insight.decomposition import Cell, Factor, Target
 
 TARGET_NAMES: dict[Target, str] = {Target.REVENUE: "매출", Target.CONVERSIONS: "전환수"}
 
@@ -41,6 +45,83 @@ def pct_text(ratio: float) -> str:
     return f"{ratio * 100:,.0f}%"
 
 
+# ── 변화 시작일 (A13) · 확인 질문 (A14) ──────────────────────────────────────
+
+
+def won_compact(value: float) -> str:
+    """ "16.3만 원" · "1.2억 원" · "8,500원" — 일 광고비·단가처럼 대략 보는 금액."""
+    v = abs(value)
+    if v >= 1e8:
+        return f"{value / 1e8:,.1f}억 원"
+    if v >= 1e4:
+        return f"{value / 1e4:,.1f}만 원"
+    return f"{round(value):,}원"
+
+
+def _pct(value: float) -> str:
+    v = value * 100
+    return f"{v:.2f}%" if abs(v) < 1 else f"{v:.1f}%"
+
+
+# 요인 수준을 사람이 읽는 값으로 — (앞말, 값 표기). 노출 단가·광고비당 전환은 그대로 두면
+# "광고비 1원당 노출 0.31회"처럼 읽히지 않아, 실무에서 쓰는 역수(CPM·CPA)로 바꿔 적는다.
+_LEVEL: dict[Factor, tuple[str, Callable[[float], str]]] = {
+    Factor.BUDGET: ("일 광고비 ", won_compact),
+    Factor.IMP_PER_COST: ("노출 1천 회당 비용 ", lambda v: won_compact(1000 / v)),
+    Factor.CTR: ("", _pct),
+    Factor.CVR: ("", _pct),
+    Factor.AOV: ("전환당 매출 ", won_compact),
+    Factor.REV_PER_CLICK: ("클릭당 매출 ", won_compact),
+    Factor.ROAS: ("ROAS ", lambda v: f"{v * 100:,.0f}%"),
+    Factor.CONV_PER_COST: ("전환당 비용 ", lambda v: won_compact(1 / v)),
+}
+
+# 확인 질문에서 "무엇을 바꾸셨나요" — 조사까지 붙여 둔다
+_ASK_ABOUT: dict[Factor, str] = {
+    Factor.BUDGET: "예산(일 예산 한도)을",
+    Factor.IMP_PER_COST: "입찰가·입찰 전략·타겟을",
+    Factor.CTR: "소재·타겟·노출 위치를",
+    Factor.CVR: "랜딩 페이지·전환 추적 설정을",
+    Factor.AOV: "상품 구성·가격·프로모션을",
+    Factor.REV_PER_CLICK: "랜딩 페이지·상품 구성·전환 추적 설정을",
+    Factor.ROAS: "입찰·소재·전환 추적 설정을",
+    Factor.CONV_PER_COST: "입찰·소재·전환 추적 설정을",
+}
+
+
+def day_text(day: date) -> str:
+    return f"{day.month}월 {day.day}일"
+
+
+def change_start_text(factor: Factor, start: ChangeStart) -> str:
+    """ "9월 28일부터 약 4.5% → 0.79%" """
+    prefix, fmt = _LEVEL[factor]
+    return (
+        f"{day_text(start.day)}부터 {prefix}약 {fmt(start.before)} → {fmt(start.after)}"
+    )
+
+
+def confirm_question(media: str, factor: Factor, start: ChangeStart) -> str:
+    """고객사에 보낼 확인 질문 한 줄 — 원인을 단정하지 않고 묻기만 한다."""
+    return f"{day_text(start.day)} 전후로 {media} 캠페인의 {_ASK_ABOUT[factor]} 바꾸셨나요?"
+
+
+def change_history_hint(media: str) -> str:
+    """그 날짜를 찾아볼 매체 관리 화면의 메뉴.
+
+    2026-12-15 각 매체 도움말 기준. 구글은 Google Ads 도움말(캠페인 › 변경 내역),
+    카카오는 카카오모먼트의 설정 › 변경 이력(/settings/editlog). 네이버는 2026-03 광고
+    플랫폼 개편 뒤 메뉴 위치를 공식 문서로 확인하지 못해 일반 이름으로만 적는다.
+    """
+    if media.startswith("구글"):
+        return "Google Ads › 캠페인 › 변경 내역"
+    if media.startswith("카카오"):
+        return "카카오모먼트 › 설정 › 변경 이력"
+    if media.startswith("네이버"):
+        return "네이버 광고 관리 화면의 변경 이력"
+    return "매체 관리 화면의 변경 내역"
+
+
 # Jinja 템플릿에 그대로 넘기는 표기 함수들
 TEMPLATE_HELPERS = {
     "amount_text": amount_text,
@@ -49,4 +130,5 @@ TEMPLATE_HELPERS = {
     "pp_text": pp_text,
     "pct_text": pct_text,
     "target_name": lambda target: TARGET_NAMES[target],
+    "change_start_text": change_start_text,
 }

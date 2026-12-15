@@ -1,4 +1,5 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import date
 from functools import cached_property
 
 from sqlalchemy import func
@@ -8,10 +9,18 @@ from app.models.marketing_model import (
     MarketingData,
     derived_kpis,
     in_month,
+    month_bounds,
     resolve_total_conv,
+)
+from app.services.insight.change_start import (
+    DETECTABLE_FACTORS,
+    ChangeStart,
+    DailyMetrics,
+    find_change_start,
 )
 from app.services.insight.decomposition import (
     Decomposition,
+    Factor,
     MediaPeriod,
     RoasSplit,
     Target,
@@ -102,6 +111,49 @@ class ChangeBreakdown:
 
     decomposition: Decomposition
     roas: RoasSplit | None
+    # 상위 요인(끌어내린 3 · 받쳐 준 2)의 변화 시작일 (A13). 키는 (매체, 요인).
+    # 계단 변화가 뚜렷하지 않은 요인은 빠진다.
+    change_starts: dict[tuple[str, Factor], ChangeStart] = field(default_factory=dict)
+
+
+# 변화 시작일은 두 기간이 이만큼(달 수) 안에 붙어 있을 때만 찾는다. 전년 동월 비교는
+# 그 사이 1년 치를 계단 하나로 보는 셈이라 날짜가 뜻을 잃는다.
+CHANGE_START_MAX_SPAN_MONTHS = 2
+
+
+def change_start_window(
+    year: int, month: int, base_year: int, base_month: int
+) -> tuple[date, date] | None:
+    """변화 시작일을 찾을 [비교 기준 달 첫날, 대상 달 다음 달 1일). 너무 떨어졌으면 None."""
+    span = _ordinal(year, month) - _ordinal(base_year, base_month)
+    if not 0 < span <= CHANGE_START_MAX_SPAN_MONTHS:
+        return None
+    return month_bounds(base_year, base_month)[0], month_bounds(year, month)[1]
+
+
+def attach_change_starts(
+    breakdown: ChangeBreakdown | None, daily: dict[str, list[DailyMetrics]]
+) -> ChangeBreakdown | None:
+    """상위 요인마다 일별 값에서 변화 시작일을 찾아 붙인다."""
+    if breakdown is None:
+        return None
+    d = breakdown.decomposition
+    starts: dict[tuple[str, Factor], ChangeStart] = {}
+    for cell in (*d.drags(), *d.supports()):
+        if cell.factor not in DETECTABLE_FACTORS:
+            continue
+        found = find_change_start(daily.get(cell.media, []), cell.factor, cell.amount)
+        if found is not None:
+            starts[(cell.media, cell.factor)] = found
+    return replace(breakdown, change_starts=starts)
+
+
+def top_cell_media(breakdown: ChangeBreakdown | None) -> set[str]:
+    """변화 시작일을 찾을 매체 — 일별 조회를 그 매체로만 좁힌다."""
+    if breakdown is None:
+        return set()
+    d = breakdown.decomposition
+    return {c.media for c in (*d.drags(), *d.supports()) if c.factor in DETECTABLE_FACTORS}
 
 
 def _media_periods(kpis: dict[str, MediaKPI]) -> dict[str, MediaPeriod]:
@@ -269,6 +321,49 @@ def _query_monthly_revenue(db: Session, company_id: int) -> dict[str, list[float
     return history
 
 
+def _query_daily(
+    db: Session, company_id: int, media: set[str], start: date, end: date
+) -> dict[str, list[DailyMetrics]]:
+    """[start, end) 의 매체별 일별 합계 — 변화 시작일(A13)용. 전환수 규칙은 월 집계와 같다."""
+    if not media:
+        return {}
+    rows = (
+        db.query(
+            MarketingData.campaign_type,
+            MarketingData.report_date,
+            func.sum(MarketingData.impressions).label("impressions"),
+            func.sum(MarketingData.clicks).label("clicks"),
+            func.sum(MarketingData.cost).label("cost"),
+            func.sum(MarketingData.conversions).label("conversions"),
+            func.sum(MarketingData.conversion_revenue).label("revenue"),
+            func.sum(MarketingData.signup).label("signup"),
+            func.sum(MarketingData.purchase).label("purchase"),
+            func.sum(MarketingData.apply).label("apply"),
+        )
+        .filter(
+            MarketingData.company_id == company_id,
+            MarketingData.campaign_type.in_(sorted(media)),
+            MarketingData.report_date >= start,
+            MarketingData.report_date < end,
+        )
+        .group_by(MarketingData.campaign_type, MarketingData.report_date)
+        .all()
+    )
+    out: dict[str, list[DailyMetrics]] = {}
+    for r in rows:
+        out.setdefault(r.campaign_type, []).append(
+            DailyMetrics(
+                day=r.report_date,
+                cost=float(r.cost or 0),
+                imp=float(r.impressions or 0),
+                clk=float(r.clicks or 0),
+                conv=resolve_total_conv(r.conversions, r.signup, r.purchase, r.apply),
+                rev=float(r.revenue or 0),
+            )
+        )
+    return out
+
+
 class AnalysisService:
     """기간 비교 집계 — 생성 시 받은 기업 범위 안에서만 계산한다.
 
@@ -293,11 +388,28 @@ class AnalysisService:
         self, year: int, month: int, base_year: int, base_month: int
     ) -> ChangeBreakdown | None:
         """(base_year, base_month) → (year, month) 기여도 분해. 데이터가 없는 달이면 None."""
-        return build_breakdown(
+        result = build_breakdown(
             _query_kpis(self.db, base_year, base_month, self.company_id),
             _query_kpis(self.db, year, month, self.company_id),
             self.usual_revenue_media,
         )
+        return self._with_change_starts(result, year, month, base_year, base_month)
+
+    def _with_change_starts(
+        self,
+        breakdown: ChangeBreakdown | None,
+        year: int,
+        month: int,
+        base_year: int,
+        base_month: int,
+    ) -> ChangeBreakdown | None:
+        """두 달이 붙어 있으면 상위 요인의 변화 시작일을 찾아 붙인다(A13)."""
+        window = change_start_window(year, month, base_year, base_month)
+        media = top_cell_media(breakdown)
+        if window is None or not media:
+            return breakdown
+        daily = _query_daily(self.db, self.company_id, media, *window)
+        return attach_change_starts(breakdown, daily)
 
     def available_periods(self) -> list[tuple[int, int]]:
         """데이터가 있는 (연, 월) 목록 — 오래된 순."""
@@ -500,6 +612,12 @@ class AnalysisService:
             has_yoy=bool(yoy_map),
             prev_is_exact=prev_is_exact,
             yoy_is_exact=yoy_is_exact,
-            breakdown=build_breakdown(prev_map, curr_map, self.usual_revenue_media),
+            breakdown=self._with_change_starts(
+                build_breakdown(prev_map, curr_map, self.usual_revenue_media),
+                curr_year,
+                curr_month,
+                prev_year,
+                prev_month,
+            ),
             yoy_breakdown=build_breakdown(yoy_map, curr_map, self.usual_revenue_media),
         )
