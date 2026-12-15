@@ -7,6 +7,7 @@
 
 from sqlalchemy.orm import Session
 
+from app.core.feature_flags import CHANGE_FACTOR_FLAG, is_feature_enabled
 from app.core.tenant import SY_COMPANY_ID
 from app.models.user_model import User
 from app.services.analysis_service import AnalysisService
@@ -27,7 +28,9 @@ def build_orchestrator(
     크론이 기업 루프를 돌며 명시하게 된다.
     """
     return ReportOrchestrator(
-        analysis_svc=AnalysisService(db, company_id),
+        analysis_svc=AnalysisService(
+            db, company_id, breakdown_enabled=is_feature_enabled(db, CHANGE_FACTOR_FLAG)
+        ),
         comment_svc=CommentService(llm=build_llm()),
         builder_svc=ReportBuilderService(),
         mail_sender=build_mail_sender(),

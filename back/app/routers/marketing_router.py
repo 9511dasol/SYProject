@@ -23,6 +23,7 @@ from fastapi.responses import StreamingResponse
 from app.core.ai_budget import require_ai_budget
 from app.core.database import SessionLocal
 from app.core.errors import server_error
+from app.core.feature_flags import CHANGE_FACTOR_FLAG, is_feature_enabled
 from app.core.security import get_current_user
 from app.core.settings import settings
 from app.core.tenant import TenantContext, get_tenant_context
@@ -901,7 +902,9 @@ def get_summary(
 
         # 기간 비교 블록 — 전월(MoM)·전년동월(YoY). 해당 달 데이터가 없으면 None 그대로.
         mom_year, mom_month = (year - 1, 12) if month == 1 else (year, month - 1)
-        analysis = AnalysisService(db, ctx.company_id)
+        analysis = AnalysisService(
+            db, ctx.company_id, breakdown_enabled=is_feature_enabled(db, CHANGE_FACTOR_FLAG)
+        )
         for key, (cy, cm) in (("compare_mom", (mom_year, mom_month)), ("compare_yoy", (year - 1, month))):
             block = _compare_period(repo, cy, cm)
             if block is not None:
@@ -945,7 +948,9 @@ async def update_comment(
     def _resolve() -> tuple[str, TokenUsage | None, datetime | None, bool]:
         db = SessionLocal()
         try:
-            analysis = AnalysisService(db, ctx.company_id)
+            analysis = AnalysisService(
+                db, ctx.company_id, breakdown_enabled=is_feature_enabled(db, CHANGE_FACTOR_FLAG)
+            )
             periods = analysis.resolve_comment_periods(year, month)
             comparison = analysis.compare(
                 year,

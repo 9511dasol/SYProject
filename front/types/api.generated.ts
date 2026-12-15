@@ -2791,7 +2791,7 @@ export interface components {
              * Key
              * @enum {string}
              */
-            key: "is_dashboard_enabled" | "is_report_email_enabled" | "is_keyword_compare_enabled" | "is_image_filter_enabled" | "is_image_resize_enabled" | "is_heading_suggest_enabled" | "is_rank_monitor_enabled";
+            key: "is_dashboard_enabled" | "is_report_email_enabled" | "is_keyword_compare_enabled" | "is_image_filter_enabled" | "is_image_resize_enabled" | "is_heading_suggest_enabled" | "is_rank_monitor_enabled" | "is_change_factor_enabled";
             /** Value */
             value: boolean;
         };

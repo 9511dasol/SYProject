@@ -17,6 +17,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.security import get_current_user
 from app.models.marketing_model import MarketingData, MarketingPeriodMeta
+from app.models.system_setting_model import SystemSetting
 from app.models.user_model import User
 from app.routers import marketing_router
 from app.services.analysis_service import AnalysisService
@@ -30,6 +31,7 @@ def session_factory():
     )
     MarketingData.__table__.create(engine)
     MarketingPeriodMeta.__table__.create(engine)
+    SystemSetting.__table__.create(engine)  # 기능 플래그 — 키가 없으면 켜진 것으로 본다
     factory = sessionmaker(bind=engine)
     try:
         yield factory
@@ -266,3 +268,47 @@ def test_summary_top_factor_carries_change_start_and_question(client, session_fa
     assert st["history_hint"] == "Google Ads › 캠페인 › 변경 내역"
     yoy = body["compare_yoy"]["decomposition"]
     assert all(c["change_start"] is None for c in yoy["drags"] + yoy["supports"])
+
+
+# ── 기능 플래그 (A8) ─────────────────────────────────────────────────────────
+
+
+def _set_flag(session_factory, value: str) -> None:
+    db = session_factory()
+    db.add(SystemSetting(key="is_change_factor_enabled", value=value, description="기능 A"))
+    db.commit()
+    db.close()
+
+
+def test_flag_off_leaves_summary_without_decomposition(client, session_factory):
+    """꺼 두면 비교 블록은 예전 그대로이고 분해만 빠진다 — 화면 카드가 그려지지 않는다."""
+    _set_flag(session_factory, "false")
+    _add(session_factory, 2026, 9)
+    _add(session_factory, 2026, 10, revenue=6_000_000)
+
+    mom = _summary(client)["compare_mom"]
+
+    assert mom["total"]["revenue"] == 8_000_000
+    assert mom["decomposition"] is None
+
+
+def test_flag_on_keeps_decomposition(client, session_factory):
+    _set_flag(session_factory, "true")
+    _add(session_factory, 2026, 9)
+    _add(session_factory, 2026, 10, revenue=6_000_000)
+
+    assert _summary(client)["compare_mom"]["decomposition"]["change"] == -2_000_000
+
+
+def test_flag_off_keeps_comparison_without_breakdown(session_factory):
+    """꺼 두면 코멘트·메일이 쓰는 PeriodComparison 에 분해가 없다 → 프롬프트가 예전과 같다."""
+    _add(session_factory, 2026, 9)
+    _add(session_factory, 2026, 10, revenue=6_000_000)
+    db = session_factory()
+    try:
+        svc = AnalysisService(db, 1, breakdown_enabled=False)
+        cmp = svc.compare(2026, 10, 2026, 9)
+        assert cmp.breakdown is None and cmp.yoy_breakdown is None
+        assert svc.breakdown(2026, 10, 2026, 9) is None
+    finally:
+        db.close()

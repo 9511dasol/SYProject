@@ -40,7 +40,7 @@ _TABLES = [
     "companies", "users", "marketing_data", "marketing_period_meta",
     "undo_snapshots", "background_tasks", "keyword_watch", "keyword_rank_snapshot",
     "rank_alert_log", "report_log", "ai_tool_usage_logs", "ai_usage_budget",
-    "audit_logs",
+    "audit_logs", "system_settings",
 ]
 
 

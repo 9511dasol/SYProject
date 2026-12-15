@@ -371,9 +371,13 @@ class AnalysisService:
     조용히 타기업 숫자를 섞는 대신 그 자리에서 드러나게 한다.
     """
 
-    def __init__(self, db: Session, company_id: int):
+    def __init__(self, db: Session, company_id: int, breakdown_enabled: bool = True):
+        """breakdown_enabled: 기여도 분해(기능 A)를 계산할지 — 기능 플래그
+        is_change_factor_enabled 를 호출부가 읽어 넘긴다. 끄면 PeriodComparison 의
+        breakdown 이 비어, 코멘트 프롬프트·메일이 기능 A 이전과 글자 하나까지 같다."""
         self.db = db
         self.company_id = company_id
+        self.breakdown_enabled = breakdown_enabled
 
     @cached_property
     def usual_revenue_media(self) -> frozenset[str]:
@@ -387,7 +391,10 @@ class AnalysisService:
     def breakdown(
         self, year: int, month: int, base_year: int, base_month: int
     ) -> ChangeBreakdown | None:
-        """(base_year, base_month) → (year, month) 기여도 분해. 데이터가 없는 달이면 None."""
+        """(base_year, base_month) → (year, month) 기여도 분해. 데이터가 없는 달·기능이 꺼져
+        있으면 None."""
+        if not self.breakdown_enabled:
+            return None
         result = build_breakdown(
             _query_kpis(self.db, base_year, base_month, self.company_id),
             _query_kpis(self.db, year, month, self.company_id),
@@ -612,12 +619,20 @@ class AnalysisService:
             has_yoy=bool(yoy_map),
             prev_is_exact=prev_is_exact,
             yoy_is_exact=yoy_is_exact,
-            breakdown=self._with_change_starts(
-                build_breakdown(prev_map, curr_map, self.usual_revenue_media),
-                curr_year,
-                curr_month,
-                prev_year,
-                prev_month,
+            breakdown=(
+                self._with_change_starts(
+                    build_breakdown(prev_map, curr_map, self.usual_revenue_media),
+                    curr_year,
+                    curr_month,
+                    prev_year,
+                    prev_month,
+                )
+                if self.breakdown_enabled
+                else None
             ),
-            yoy_breakdown=build_breakdown(yoy_map, curr_map, self.usual_revenue_media),
+            yoy_breakdown=(
+                build_breakdown(yoy_map, curr_map, self.usual_revenue_media)
+                if self.breakdown_enabled
+                else None
+            ),
         )

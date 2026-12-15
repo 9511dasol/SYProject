@@ -97,6 +97,12 @@ _DEFAULT_FEATURE_FLAGS: dict[str, tuple[str, str]] = {
     "is_image_resize_enabled":   ("true", "이미지 리사이저 (/image-resize)"),
     "is_heading_suggest_enabled": ("true", "헤딩 문구 추천 (/heading-suggest)"),
     "is_rank_monitor_enabled":   ("true", "키워드 순위 모니터링 (/rank-monitor)"),
+    # 기본 꺼짐 — 켜는 순간 코멘트 프롬프트가 바뀌어 저장된 코멘트가 다시 생성되고(AI 비용),
+    # 실데이터 화면 확인 뒤 관리자가 켜도록 둔다 (docs/분석알고리즘-개발할일.md A8).
+    "is_change_factor_enabled":  (
+        "false",
+        "성과 변동 요인 분석 — 대시보드 '매출이 왜 변했나' 카드 · AI 코멘트 변동 요인 표 · 리포트 메일 구역",
+    ),
 }
 
 

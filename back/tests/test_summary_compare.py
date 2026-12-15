@@ -16,6 +16,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.security import get_current_user
 from app.models.marketing_model import MarketingData, MarketingPeriodMeta
+from app.models.system_setting_model import SystemSetting
 from app.models.user_model import User
 from app.routers import marketing_router
 
@@ -27,6 +28,7 @@ def session_factory():
     )
     MarketingData.__table__.create(engine)
     MarketingPeriodMeta.__table__.create(engine)  # get_summary 가 코멘트 메타도 읽는다
+    SystemSetting.__table__.create(engine)  # 기능 플래그(성과 변동 요인)도 읽는다
     factory = sessionmaker(bind=engine)
     try:
         yield factory
