@@ -28,6 +28,8 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 
+from app.services.insight.decomposition import usual_revenue_media
+
 YearMonth = tuple[int, int]
 
 MIN_JUDGED_SAMPLES = 3  # 이 수 이상이면 "판정", 미만이면 "참고"
@@ -74,6 +76,31 @@ class SeasonalAdjustment:
             return None
         low, high = self.usual_range
         return low <= self.actual <= high
+
+
+def revenue_not_collected_months(
+    media_months: Mapping[str, Mapping[YearMonth, tuple[float, float]]],
+) -> frozenset[YearMonth]:
+    """매출을 모으지 않은 달 — 계절 보정 매출 표본에서 뺄 달 (B10).
+
+    media_months: {매체: {(연, 월): (매출, 전환수)}}
+
+    기능 A의 "매출 미수집" 규칙(A9)과 같다: **평소 매출이 잡히는 매체**인데 그 달 매출 0·
+    전환 > 0이면 미수집. 그런 매체가 하나라도 있는 달은 계정 매출 합계가 실제보다 작으므로
+    통째로 뺀다. 원래 매출이 없는 매체(DA 등)는 평소 매출 매체가 아니라 판정에 끼지 않는다.
+
+    값 0인 달은 change_rate 가 이미 빼지만, 일부 매체만 빠진 달은 합계가 0이 아니라
+    그대로 표본이 된다 — 2024년 9월 이전처럼 매체별로 수집 시작 시점이 다를 때다.
+    """
+    usual = usual_revenue_media(
+        {m: [rev for rev, _ in months.values()] for m, months in media_months.items()}
+    )
+    return frozenset(
+        ym
+        for media in usual
+        for ym, (rev, conv) in media_months[media].items()
+        if rev <= 0 < conv
+    )
 
 
 def shift_year(ym: YearMonth, years: int) -> YearMonth:

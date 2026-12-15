@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Literal
@@ -33,6 +34,7 @@ from app.services.insight.baseline import (
 from app.services.insight.seasonal import (
     SeasonalAdjustment,
     YearMonth,
+    revenue_not_collected_months,
     seasonal_adjustment,
 )
 
@@ -196,15 +198,57 @@ def monthly_totals(daily: list[DailyTotal]) -> dict[YearMonth, DailyTotal]:
     return {ym: DailyTotal(date(ym[0], ym[1], 1), *v) for ym, v in sums.items()}
 
 
+def query_revenue_not_collected_months(
+    db: Session, company_id: int, end: date
+) -> frozenset[YearMonth]:
+    """end(배타) 이전에서 매출을 모으지 않은 달 (B10) — 매체·월별 매출·전환으로 판정한다."""
+    year = func.extract("year", MarketingData.report_date)
+    month = func.extract("month", MarketingData.report_date)
+    rows = (
+        db.query(
+            MarketingData.campaign_type,
+            year.label("y"),
+            month.label("m"),
+            func.sum(MarketingData.conversion_revenue).label("revenue"),
+            func.sum(MarketingData.conversions).label("conversions"),
+            func.sum(MarketingData.signup).label("signup"),
+            func.sum(MarketingData.purchase).label("purchase"),
+            func.sum(MarketingData.apply).label("apply"),
+        )
+        .filter(MarketingData.company_id == company_id, MarketingData.report_date < end)
+        .group_by(MarketingData.campaign_type, year, month)
+        .all()
+    )
+    media_months: dict[str, dict[YearMonth, tuple[float, float]]] = defaultdict(dict)
+    for r in rows:
+        media_months[r.campaign_type][(int(r.y), int(r.m))] = (
+            float(r.revenue or 0),
+            resolve_total_conv(r.conversions, r.signup, r.purchase, r.apply),
+        )
+    return revenue_not_collected_months(media_months)
+
+
 def seasonal_adjustments(
-    daily: list[DailyTotal], target: YearMonth, base: YearMonth
+    daily: list[DailyTotal],
+    target: YearMonth,
+    base: YearMonth,
+    *,
+    revenue_not_collected: Collection[YearMonth] = (),
 ) -> dict[SeasonalMetric, SeasonalAdjustment]:
-    """base → target 비교의 지표별 계절 보정. 표본이 없는 지표는 빠진다."""
+    """base → target 비교의 지표별 계절 보정. 표본이 없는 지표는 빠진다.
+
+    revenue_not_collected: 매출을 모으지 않은 달(B10) — 매출 표본에서 뺀다. 이번 비교의 두 달
+    중 하나가 그런 달이면 매출 변화율 자체를 믿을 수 없어 매출 계절 보정을 내지 않는다.
+    다른 지표(광고비·클릭 등)는 그 달에도 온전하므로 그대로 쓴다.
+    """
     months = monthly_totals(daily)
     out: dict[SeasonalMetric, SeasonalAdjustment] = {}
     for metric in SEASONAL_METRICS:
+        exclude = revenue_not_collected if metric == "revenue" else ()
+        if target in exclude or base in exclude:
+            continue
         history = {ym: getattr(t, metric) for ym, t in months.items()}
-        result = seasonal_adjustment(history, target, base)
+        result = seasonal_adjustment(history, target, base, exclude=exclude)
         if result is not None:
             out[metric] = result
     return out

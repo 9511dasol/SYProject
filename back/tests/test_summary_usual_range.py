@@ -256,3 +256,49 @@ def test_text_for_an_event_that_already_ended_and_for_several_events():
         usual_range_text("out", [past, later], lambda e: e is later)
         == "11월 20일부터 평소보다 높음 (이 달 2건)"
     )
+
+
+# ── 매출 미수집 달 (B10) ─────────────────────────────────────────────────────
+
+
+def _seed_uncollected_2024_nov(session_factory) -> None:
+    """2024-11 에 두 번째 매출 매체(구글SA)가 매출 열 없이 들어왔다 — 전환만 있고 매출 0."""
+    db = session_factory()
+    for year, (oct_rev, nov_rev) in {2024: (60e6, 0), 2025: (60e6, 60e6)}.items():
+        db.add(_row(date(year, 10, 1), 10e6, 40_000, oct_rev, media="구글SA"))
+        db.add(_row(date(year, 11, 1), 10e6, 40_000, nov_rev, media="구글SA"))
+    db.commit()
+    db.close()
+
+
+def test_revenue_samples_skip_months_where_revenue_was_not_collected(
+    client, session_factory
+):
+    _seed_daily(session_factory)
+    _seed_past_seasons(session_factory)
+    _seed_uncollected_2024_nov(session_factory)
+    seasonal = {s["metric"]: s for s in _summary(client)["compare_mom"]["seasonal"]}
+
+    # 매출은 2024 표본이 빠져 2025 하나만 — 광고비는 그 달에도 온전해 두 해 그대로
+    assert seasonal["revenue"]["samples"] == 1
+    assert seasonal["revenue"]["text"].endswith("(참고 · 표본 1개)")
+    assert seasonal["cost"]["samples"] == 2
+
+
+def test_no_revenue_seasonal_when_this_comparison_month_was_not_collected(
+    client, session_factory
+):
+    """이번 달 자체가 미수집이면 매출 변화율을 믿을 수 없다 — 매출 계절 보정을 내지 않는다."""
+    _seed_daily(session_factory)
+    _seed_past_seasons(session_factory)
+    db = session_factory()
+    db.add(_row(date(2026, 10, 1), 1e6, 4_000, 5e6, media="구글SA"))
+    db.add(
+        _row(date(2026, 11, 1), 1e6, 4_000, 0, media="구글SA")
+    )  # 11월은 매출 열 없이
+    db.commit()
+    db.close()
+
+    metrics = {s["metric"] for s in _summary(client)["compare_mom"]["seasonal"]}
+    assert "revenue" not in metrics
+    assert "cost" in metrics

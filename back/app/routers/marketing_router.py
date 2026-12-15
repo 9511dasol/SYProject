@@ -62,7 +62,12 @@ from app.services.report_formats import detect as detect_report_format
 from app.services.llm import build_llm
 from app.services.mail import MailSendError, build_mail_sender, mail_config_error
 from app.services.marketing_service import FileEntry, MarketingService
-from app.services.usual_range_service import query_daily_totals, seasonal_adjustments, usual_ranges
+from app.services.usual_range_service import (
+    query_daily_totals,
+    query_revenue_not_collected_months,
+    seasonal_adjustments,
+    usual_ranges,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -927,7 +932,15 @@ def get_summary(
             if report_dict["compare_mom"] is not None:
                 report_dict["compare_mom"].seasonal = [
                     SeasonalOut.from_adjustment(metric, s)
-                    for metric, s in seasonal_adjustments(daily, (year, month), (mom_year, mom_month)).items()
+                    for metric, s in seasonal_adjustments(
+                        daily,
+                        (year, month),
+                        (mom_year, mom_month),
+                        # 매출 미수집 달은 매출 표본에서 뺀다 (B10)
+                        revenue_not_collected=query_revenue_not_collected_months(
+                            db, ctx.company_id, month_bounds(year, month)[1]
+                        ),
+                    ).items()
                 ]
         return ReportResponse(**report_dict)
     except HTTPException:

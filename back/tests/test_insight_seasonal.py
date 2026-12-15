@@ -131,3 +131,36 @@ def test_year_over_year_style_gap_also_works():
     assert [x.year for x in s.samples] == [2025]
     assert s.expected == pytest.approx(0.1)
     assert s.adjusted == pytest.approx(0.9 / 1.1 - 1)
+
+
+# ── 매출 미수집 달 (B10) ─────────────────────────────────────────────────────
+
+
+def test_month_where_a_usual_revenue_media_has_conversions_but_no_revenue_is_not_collected():
+    """A9 규칙과 같다 — 평소 매출 매체가 그 달 매출 0·전환 > 0이면 미수집."""
+    from app.services.insight.seasonal import revenue_not_collected_months
+
+    media_months = {
+        # 2024-09 이전에는 매출 열을 안 모았다
+        "네이버SA": {(2024, 8): (0, 120), (2024, 9): (9e6, 130), (2024, 10): (9.5e6, 125), (2024, 11): (9e6, 128)},
+        # 원래 매출이 없는 매체 — 전환만 있다. 판정에 끼지 않는다
+        "메타DA": {(2024, 8): (0, 30), (2024, 9): (0, 28), (2024, 10): (0, 31), (2024, 11): (0, 29)},
+        # 매출 0·전환 0인 달은 "없었던 달"이지 미수집이 아니다
+        "구글SA": {(2024, 9): (2e6, 40), (2024, 10): (0, 0), (2024, 11): (2.1e6, 41)},
+    }  # fmt: skip
+    assert revenue_not_collected_months(media_months) == {(2024, 8)}
+
+
+def test_partially_collected_month_is_dropped_from_revenue_samples():
+    """한 매체만 빠진 달은 합계가 0이 아니라 change_rate 가 걸러 내지 못한다 — exclude 로 뺀다."""
+    h = _history(
+        y2024=(100, 60), y2025=(100, 90), y2026=(100, 88)
+    )  # 2024-11 은 일부만 수집
+    with_bad = seasonal_adjustment(h, (2026, 11), (2026, 10))
+    without = seasonal_adjustment(h, (2026, 11), (2026, 10), exclude={(2024, 11)})
+
+    assert with_bad.expected == pytest.approx(
+        -0.25
+    )  # (-0.4, -0.1) 의 중앙값 — 미수집이 끌어내림
+    assert without.expected == pytest.approx(-0.10)
+    assert len(without.samples) == 1
