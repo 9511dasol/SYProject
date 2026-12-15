@@ -11,6 +11,7 @@ from datetime import date
 
 from app.services.insight.change_start import ChangeStart
 from app.services.insight.decomposition import Cell, Factor, Target
+from app.services.insight.seasonal import SeasonalAdjustment, SeasonalGrade
 
 TARGET_NAMES: dict[Target, str] = {Target.REVENUE: "매출", Target.CONVERSIONS: "전환수"}
 
@@ -123,6 +124,33 @@ def change_history_hint(media: str) -> str:
 
 
 # Jinja 템플릿에 그대로 넘기는 표기 함수들
+# ── 계절 보정 (B2) ───────────────────────────────────────────────────────────
+
+
+def signed_pct(ratio: float) -> str:
+    """변화율 → "+3.0%" · "-12.0%"."""
+    return f"{ratio * 100:+.1f}%"
+
+
+def seasonal_text(metric: str, s: SeasonalAdjustment, base_label: str = "전월") -> str:
+    """ "매출 전월 대비 -12.0%. 과거 2개 해의 같은 시기에는 -8.0%였으므로, 계절 요인을 빼면
+    -4.3%입니다. (참고 · 표본 2개)"
+
+    표본이 적으면 그 사실을 문장 안에 밝힌다 — 숫자만 내보내면 판정처럼 읽힌다.
+    """
+    n = len(s.samples)
+    when = "지난해 같은 시기에는" if n == 1 else f"과거 {n}개 해의 같은 시기에는 (중앙값)"
+    text = (
+        f"{metric} {base_label} 대비 {signed_pct(s.actual)}. {when} {signed_pct(s.expected)}였으므로, "
+        f"계절 요인을 빼면 {signed_pct(s.adjusted)}입니다."
+    )
+    if s.grade is SeasonalGrade.REFERENCE:
+        return f"{text} (참고 · 표본 {n}개)"
+    low, high = s.usual_range
+    where = "안" if s.in_usual_range else "밖"
+    return f"{text} 과거 같은 시기 범위({signed_pct(low)} ~ {signed_pct(high)}) {where}입니다."
+
+
 TEMPLATE_HELPERS = {
     "amount_text": amount_text,
     "total_text": total_text,
@@ -131,4 +159,5 @@ TEMPLATE_HELPERS = {
     "pct_text": pct_text,
     "target_name": lambda target: TARGET_NAMES[target],
     "change_start_text": change_start_text,
+    "seasonal_text": seasonal_text,
 }
