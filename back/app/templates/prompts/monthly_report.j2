@@ -1,3 +1,32 @@
+{#- 변동 요인 표(A4) — 기여도 분해 결과. 계산은 app/services/insight/decomposition.py 한 곳,
+    표기는 insight/wording.py 한 곳이라 화면·메일과 금액이 같다. -#}
+{% macro factor_block(b, base_label) %}
+{% set d = b.decomposition %}
+{{ base_label }} → {{ c.curr_year }}년 {{ c.curr_month }}월 {{ target_name(d.target) }}: {{ total_text(d.prev_total, d.target) }} → {{ total_text(d.curr_total, d.target) }} ({{ amount_text(d.change, d.target) }})
+{% if d.notice %}
+- 주의: {{ d.notice }}{% if d.not_collected_media %} (매출 미수집 매체: {{ d.not_collected_media | join(", ") }}){% endif %} 이 비교에서는 매출 증감을 말하지 말고 전환수 기준으로 설명하세요.
+{% endif %}
+{% set g = d.group_totals() %}
+- 두 묶음: 유입(광고비·노출 단가·클릭률) {{ amount_text(g[0], d.target) }} · 클릭 가치(전환율·객단가·클릭당 매출) {{ amount_text(g[1], d.target) }}{% if g[2] | round(1) != 0 %} · 기타(신규·중단 매체 등) {{ amount_text(g[2], d.target) }}{% endif +%}
+
+{% set drags = d.drags() %}
+{% set supports = d.supports() %}
+{% if drags or supports %}
+| 구분 | 순위 | 요인 | 기여액 |
+|------|------|------|--------|
+{% for cell in drags %}
+| 끌어내린 요인 | {{ loop.index }} | {{ cell_name(cell) }} | {{ amount_text(cell.amount, d.target) }} |
+{% endfor %}
+{% for cell in supports %}
+| 받쳐 준 요인 | {{ loop.index }} | {{ cell_name(cell) }} | {{ amount_text(cell.amount, d.target) }} |
+{% endfor %}
+{% else %}
+- 표본이 충분한 요인이 없습니다.
+{% endif %}
+{% if b.roas %}
+- ROAS {{ pct_text(b.roas.prev_roas) }} → {{ pct_text(b.roas.curr_roas) }} ({{ pp_text(b.roas.change) }}) = 배분 효과(매체 간 예산 이동) {{ pp_text(b.roas.mix) }} + 효율 효과(매체 자체 ROAS 변화) {{ pp_text(b.roas.rate) }}
+{% endif %}
+{% endmacro %}
 당신은 퍼포먼스 마케팅 전문 애널리스트입니다.
 {% if c.has_prev2 %}
 아래의 최근 3개월({{ c.prev2_year }}년 {{ c.prev2_month }}월 → {{ c.prev_year }}년 {{ c.prev_month }}월 → {{ c.curr_year }}년 {{ c.curr_month }}월) 광고 성과 데이터를 바탕으로
@@ -37,6 +66,21 @@
 | 총 전환수 | {{ c.yoy_conversions }}건 | {{ c.curr_conversions }}건 | {{ c.yoy_conv_chg }}% |
 | 총 전환매출 | {{ "{:,.0f}".format(c.yoy_revenue) }}원 | {{ "{:,.0f}".format(c.curr_revenue) }}원 | {{ c.yoy_revenue_chg }}% |
 {% endif %}
+{% if c.breakdown %}
+
+## 변동 요인 (기여도 분해)
+매체별 증감을 광고비 × 노출 단가 × 클릭률 × 전환율 × 객단가로 나눈 값입니다. 요인 기여액을 모두 더하면 실제 증감과 같습니다. 표본이 적은 칸(클릭 30 미만·전환 10 미만)은 순위에서 뺐습니다.
+
+### {% if c.prev_is_exact %}전월 대비{% else %}{{ c.prev_year }}년 {{ c.prev_month }}월 대비{% endif %}
+
+{{ factor_block(c.breakdown, c.prev_year ~ "년 " ~ c.prev_month ~ "월") }}
+{% if c.yoy_breakdown %}
+
+### {% if c.yoy_is_exact %}전년 동월 대비{% else %}{{ c.yoy_year }}년 {{ c.yoy_month }}월 대비{% endif %}
+
+{{ factor_block(c.yoy_breakdown, c.yoy_year ~ "년 " ~ c.yoy_month ~ "월") }}
+{% endif %}
+{% endif %}
 
 ## 매체별 상세
 {% for m in c.by_media %}
@@ -68,10 +112,18 @@
    - `2개월 연속 증가/감소`는 구조적 변화 — 원인을 짚고 대응이 필요합니다.
    - `반등`은 전월 부진에서 회복한 것이므로 "성장"으로 단정하지 말고, 전전월 수준을 회복했는지까지 비교하세요.
    - `조정`은 전월 급등의 되돌림일 수 있으니 과잉 반응하지 마세요.
+{% if c.breakdown %}
+3. **변화가 큰 요인**: '변동 요인' 표의 기여도 순서대로 설명하세요. 첫 문장은 유입 / 클릭 가치 두 묶음으로 요약하고, 끌어내린 요인과 받쳐 준 요인을 나눠 쓰세요. 표에 없는 요인을 이유로 들지 마세요. 신규 매체는 추세 판단 대신 초기 성과만 언급하세요.
+{% else %}
 3. **주목할 매체**: 추세가 뚜렷한 매체와 원인 가설. 신규 매체는 추세 판단 대신 초기 성과만 언급하세요.
+{% endif %}
 4. **다음 달 제언**: 예산 조정 또는 운영 방향 2~3가지
 {% else %}
+{% if c.breakdown %}
+2. **변화가 큰 요인**: '변동 요인' 표의 기여도 순서대로 설명하세요. 첫 문장은 유입 / 클릭 가치 두 묶음으로 요약하고, 끌어내린 요인과 받쳐 준 요인을 나눠 쓰세요. 표에 없는 요인을 이유로 들지 마세요.
+{% else %}
 2. **주목할 매체**: 전월 대비 유의미하게 개선/악화된 매체와 원인 가설
+{% endif %}
 3. **다음 달 제언**: 예산 조정 또는 운영 방향 2~3가지
 {% endif %}
 {% if c.has_yoy %}
@@ -79,4 +131,7 @@
 {% endif %}
 
 공통 규칙: 수치는 원문 그대로 활용하고 한국어로 작성하세요. 주어진 데이터에 없는 수치는 만들지 마세요.
+{% if c.breakdown %}
+변동 요인 규칙: 요인 이름·기여액·날짜는 표의 계산값을 그대로 쓰세요. 그 요인이 **왜** 움직였는지(입찰·소재·랜딩·설정 변경 등)는 데이터로 알 수 없으므로 추측하지 말고 "확인이 필요합니다"로 남기세요. "원인"이라고 단정하지 말고 "변화가 큰 요인"이라고 쓰세요.
+{% endif %}
 마크다운 헤딩(##)을 사용해 구조화하고, 총 400자 내외로 작성하세요.

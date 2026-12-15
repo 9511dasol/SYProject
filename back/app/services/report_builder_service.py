@@ -4,6 +4,7 @@ from jinja2 import Environment, FileSystemLoader
 
 from app.schemas.keyword_compare_schema import KeywordMailSection
 from app.services.analysis_service import PeriodComparison
+from app.services.insight.wording import TEMPLATE_HELPERS
 from app.services.rank.formatting import device_label, rank_label
 
 _TEMPLATE_DIR = Path(__file__).parent.parent / "templates"
@@ -40,6 +41,7 @@ class ReportBuilderService:
             rank_label=rank_label,
             num=_num,
             signed=_signed,
+            **TEMPLATE_HELPERS,
         )
 
 

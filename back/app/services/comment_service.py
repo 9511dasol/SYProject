@@ -4,6 +4,7 @@ from pathlib import Path
 from jinja2 import Environment, FileSystemLoader
 
 from app.services.analysis_service import PeriodComparison
+from app.services.insight.wording import TEMPLATE_HELPERS
 from app.services.llm.base import AbstractLLMClient
 from app.services.token_usage import TokenUsage
 
@@ -36,7 +37,9 @@ class CommentService:
 
     def build_prompt(self, comparison: PeriodComparison) -> str:
         """AI 에 보낼 프롬프트. 호출부가 캐시 지문을 만드는 데도 쓴다."""
-        return self._env.get_template("prompts/monthly_report.j2").render(c=comparison)
+        return self._env.get_template("prompts/monthly_report.j2").render(
+            c=comparison, **TEMPLATE_HELPERS
+        )
 
     def generate_with_usage(self, comparison: PeriodComparison) -> CommentResult:
         """LLM 을 호출해 코멘트를 받는다. 캐시 판단은 호출부가 한다."""
