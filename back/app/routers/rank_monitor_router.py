@@ -55,10 +55,12 @@ from app.services.rank.report_parser import (
     parse_rank_report,
 )
 from app.services.rank_monitor_service import (
-    LIST_HISTORY_DAYS,
+    LIST_HISTORY_RECORDS,
     PerformanceSummary,
+    effective_tolerance,
     ingest_observations,
     rank_trend,
+    ranked_history,
     recompute_streak,
     summarize_performance,
 )
@@ -68,7 +70,14 @@ logger = logging.getLogger(__name__)
 # 이 중 하나라도 바뀌면 breach_streak 을 다시 계산해야 한다 — 전부 이탈 판정에 쓰인다.
 # ("status" 는 paused→active 로 돌아올 때 얼어 있던 값을 되살리기 위해 포함한다)
 _JUDGEMENT_FIELDS = frozenset(
-    {"target_rank", "tolerance", "alert_on_no_impression", "breaches_required", "status"}
+    {
+        "target_rank",
+        "tolerance",
+        "tolerance_mode",
+        "alert_on_no_impression",
+        "breaches_required",
+        "status",
+    }
 )
 
 router = APIRouter(
@@ -97,7 +106,7 @@ def _to_watch_out(
     latest: KeywordRankSnapshot | None,
     recent_desc: list[KeywordRankSnapshot],
 ) -> WatchOut:
-    """감시 응답 하나. recent_desc 는 날짜 내림차순·날짜당 1건 이력(LIST_HISTORY_DAYS건)
+    """감시 응답 하나. recent_desc 는 날짜 내림차순·날짜당 1건 이력(LIST_HISTORY_RECORDS건)
     — 성과 요약과 미니 추이를 같은 이력에서 만들어 서로 다른 날짜를 보지 않게 한다."""
     return WatchOut(
         id=watch.id,
@@ -105,6 +114,9 @@ def _to_watch_out(
         device=watch.device,
         target_rank=watch.target_rank,
         tolerance=watch.tolerance,
+        tolerance_mode=watch.tolerance_mode,
+        effective_tolerance=effective_tolerance(watch, recent_desc),
+        tolerance_records=len(ranked_history(recent_desc)),
         breaches_required=watch.breaches_required,
         cooldown_hours=watch.cooldown_hours,
         alert_on_no_impression=watch.alert_on_no_impression,
@@ -129,7 +141,7 @@ def _to_watch_out(
 
 def _watch_out_single(repo: KeywordWatchRepository, watch: KeywordWatch) -> WatchOut:
     """감시 1건 응답 — 최신 스냅샷·최근 성과·미니 추이를 같은 이력 한 번으로 만든다."""
-    recent = repo.recent_desc(watch.id, LIST_HISTORY_DAYS)
+    recent = repo.recent_desc(watch.id, LIST_HISTORY_RECORDS)
     return _to_watch_out(watch, recent[0] if recent else None, recent)
 
 
@@ -195,6 +207,7 @@ def create_watches(
                 device=item.device,
                 target_rank=item.target_rank,
                 tolerance=item.tolerance,
+                tolerance_mode=item.tolerance_mode,
                 breaches_required=item.breaches_required,
                 cooldown_hours=item.cooldown_hours,
                 alert_on_no_impression=item.alert_on_no_impression,
@@ -245,7 +258,7 @@ def list_watches(
     ids = [w.id for w in watches]
     latest = repo.latest_snapshots(ids)
     # 성과 요약·미니 추이는 감시 수와 무관하게 쿼리 한 번 — 감시마다 조회하면 N+1 이 된다.
-    recent = repo.recent_desc_bulk(ids, LIST_HISTORY_DAYS)
+    recent = repo.recent_desc_bulk(ids, LIST_HISTORY_RECORDS)
     return WatchListResponse(
         items=[_to_watch_out(w, latest.get(w.id), recent.get(w.id, [])) for w in watches],
         total=len(watches),

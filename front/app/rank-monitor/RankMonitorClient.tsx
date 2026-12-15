@@ -634,7 +634,13 @@ export default function RankMonitorClient() {
     }
     setFormError(null);
     create.mutate(
-      keywords.map((keyword) => ({ keyword, device: form.device, ...parsed.values })),
+      // 허용 오차 방식 선택(직접 입력 / 자동)은 B8 에서 화면에 붙는다 — 그때까지는 지금과 같은 직접 입력
+      keywords.map((keyword) => ({
+        keyword,
+        device: form.device,
+        tolerance_mode: 'manual' as const,
+        ...parsed.values,
+      })),
     );
   };
 
@@ -847,7 +853,7 @@ export default function RankMonitorClient() {
       cell: (w) => {
         const target = (
           <>
-            목표 {w.target_rank}위{w.tolerance > 0 && ` (±${w.tolerance})`}
+            목표 {w.target_rank}위{w.effective_tolerance > 0 && ` (±${Number(w.effective_tolerance.toFixed(2))})`}
           </>
         );
         if (!w.latest) {
@@ -888,7 +894,7 @@ export default function RankMonitorClient() {
     {
       header: '최근 14일',
       cell: (w) => (
-        <RankSparkline points={trendOf(w)} targetRank={w.target_rank} tolerance={w.tolerance} />
+        <RankSparkline points={trendOf(w)} targetRank={w.target_rank} tolerance={w.effective_tolerance} />
       ),
     },
     {
@@ -1382,7 +1388,7 @@ export default function RankMonitorClient() {
                 <RankTrendChart
                   points={historyQuery.data.items}
                   targetRank={detailWatch.target_rank}
-                  tolerance={detailWatch.tolerance}
+                  tolerance={detailWatch.effective_tolerance}
                 />
                 <div className="flex items-center justify-between text-xs text-fg-subtle">
                   <span>

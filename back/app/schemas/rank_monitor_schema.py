@@ -9,6 +9,8 @@ WatchStatus = Literal["active", "paused"]
 SnapshotSource = Literal["upload", "api"]
 # 발송 결과 — report_log 와 같은 체계
 SendStatus = Literal["sent", "error"]
+# 허용 오차 방식 — 직접 입력 / 최근 순위의 평소 변동폭으로 자동 (기능 B · B7)
+ToleranceMode = Literal["manual", "auto"]
 
 # 대량 등록 상한 — 한 번에 이보다 많으면 엑셀을 나눠 올리는 게 실패 추적에도 낫다.
 MAX_BULK_ITEMS = 500
@@ -19,6 +21,7 @@ class WatchCreateItem(BaseModel):
     device: Device = "all"
     target_rank: float = Field(default=3.0, ge=1, le=100)
     tolerance: float = Field(default=0.5, ge=0, le=20)
+    tolerance_mode: ToleranceMode = "manual"
     breaches_required: int = Field(default=2, ge=1, le=10)
     cooldown_hours: int = Field(default=24, ge=1, le=720)
     alert_on_no_impression: bool = True
@@ -59,6 +62,7 @@ class WatchUpdate(BaseModel):
 
     target_rank: float | None = Field(default=None, ge=1, le=100)
     tolerance: float | None = Field(default=None, ge=0, le=20)
+    tolerance_mode: ToleranceMode | None = None
     breaches_required: int | None = Field(default=None, ge=1, le=10)
     cooldown_hours: int | None = Field(default=None, ge=1, le=720)
     alert_on_no_impression: bool | None = None
@@ -107,7 +111,13 @@ class WatchOut(BaseModel):
     keyword: str
     device: Device
     target_rank: float
-    tolerance: float
+    tolerance: float  # 직접 입력값 — 자동 모드에서는 판정에 쓰이지 않는다
+    tolerance_mode: ToleranceMode = "manual"
+    # 지금 판정에 쓰는 허용 오차 — 직접 입력이면 tolerance, 자동이면 최근 순위로 산정한 값
+    effective_tolerance: float = 0.5
+    # 자동 허용 오차를 잰 순위 기록 수 (최근 30건 중 순위가 있는 날). 14건 미만이면 자동을
+    # 골라도 0.5로 동작한다 — 화면이 "기록이 쌓이면 자동으로 전환됩니다"로 안내한다.
+    tolerance_records: int = 0
     breaches_required: int
     cooldown_hours: int
     alert_on_no_impression: bool

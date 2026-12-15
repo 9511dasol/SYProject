@@ -4010,6 +4010,12 @@ export interface components {
              * @default 0.5
              */
             tolerance: number;
+            /**
+             * Tolerance Mode
+             * @default manual
+             * @enum {string}
+             */
+            tolerance_mode: "manual" | "auto";
         };
         /**
          * WatchCreateResult
@@ -4072,6 +4078,11 @@ export interface components {
              * @enum {string}
              */
             device: "all" | "pc" | "mobile";
+            /**
+             * Effective Tolerance
+             * @default 0.5
+             */
+            effective_tolerance: number;
             /** Id */
             id: number;
             /** Is Breached */
@@ -4104,6 +4115,17 @@ export interface components {
             target_rank: number;
             /** Tolerance */
             tolerance: number;
+            /**
+             * Tolerance Mode
+             * @default manual
+             * @enum {string}
+             */
+            tolerance_mode: "manual" | "auto";
+            /**
+             * Tolerance Records
+             * @default 0
+             */
+            tolerance_records: number;
             /** Trend */
             trend: components["schemas"]["RankPoint"][];
         };
@@ -4126,6 +4148,8 @@ export interface components {
             target_rank?: number | null;
             /** Tolerance */
             tolerance?: number | null;
+            /** Tolerance Mode */
+            tolerance_mode?: ("manual" | "auto") | null;
         };
     };
     responses: never;

@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.models.keyword_watch_model import KeywordRankSnapshot, KeywordWatch
 from app.repositories.keyword_watch_repo import KeywordWatchRepository
+from app.services.insight.baseline import auto_tolerance
 from app.services.rank.base import RankObservation
 from app.services.rank.report_parser import normalize_keyword
 
@@ -34,6 +35,18 @@ TREND_WINDOW_DAYS = 14
 
 # 목록 응답 하나가 이력을 한 번 읽어 성과 요약과 추이를 같이 만든다 — 둘 중 긴 쪽.
 LIST_HISTORY_DAYS = max(PERF_WINDOW_DAYS, TREND_WINDOW_DAYS)
+
+# ── 허용 오차 자동 모드 (기능 B · B7) ────────────────────────────────────────
+# 최근 몇 건의 순위로 평소 변동폭을 재는지 (기획 4-4: 최근 30건)
+AUTO_TOLERANCE_WINDOW = 30
+# 순위가 있는 기록이 이보다 적으면 자동을 골라도 AUTO_FALLBACK_TOLERANCE 로 동작한다 —
+# 열흘치로 잰 변동폭은 우연에 가깝다. 화면은 "기록이 쌓이면 자동으로 전환됩니다"로 안내한다.
+AUTO_TOLERANCE_MIN_RECORDS = 14
+AUTO_FALLBACK_TOLERANCE = 0.5
+
+# 목록 응답이 읽는 이력 건수 — 자동 허용 오차까지 같은 이력에서 계산한다.
+# 성과 요약·추이는 날짜로 다시 자르므로 더 읽어도 결과가 같다.
+LIST_HISTORY_RECORDS = max(LIST_HISTORY_DAYS, AUTO_TOLERANCE_WINDOW)
 
 
 @dataclass
@@ -102,22 +115,60 @@ def rank_trend(
     return [s for s in reversed(snapshots_desc) if s.stat_date > floor]
 
 
+def ranked_history(snapshots_desc: list[KeywordRankSnapshot]) -> list[float]:
+    """자동 허용 오차를 잴 순위들 — 최근 AUTO_TOLERANCE_WINDOW 건 중 순위가 있는 날만.
+
+    노출이 없던 날(순위 None)은 변동폭에 넣지 않는다 — 순위가 아니라 "없음"이다.
+    """
+    return [
+        s.avg_rank
+        for s in snapshots_desc[:AUTO_TOLERANCE_WINDOW]
+        if s.avg_rank is not None and s.impressions > 0
+    ]
+
+
+def effective_tolerance(watch: KeywordWatch, snapshots_desc: list[KeywordRankSnapshot]) -> float:
+    """이 감시가 지금 쓰는 허용 오차.
+
+    - 직접 입력(manual): watch.tolerance 그대로 — 자동을 켜지 않은 감시는 예전과 완전히 같다.
+    - 자동(auto): 최근 30건 순위의 평소 변동폭. 순위 기록이 14건 미만이면 0.5.
+    """
+    if watch.tolerance_mode != "auto":
+        return watch.tolerance
+    ranks = ranked_history(snapshots_desc)
+    if len(ranks) < AUTO_TOLERANCE_MIN_RECORDS:
+        return AUTO_FALLBACK_TOLERANCE
+    return auto_tolerance(ranks)
+
+
 def is_breached(
-    watch: KeywordWatch, avg_rank: float | None, impressions: int
+    watch: KeywordWatch,
+    avg_rank: float | None,
+    impressions: int,
+    tolerance: float | None = None,
 ) -> bool:
-    """하루치 관측이 목표 이탈인지 — 알림(M3)도 이 판정 하나를 쓴다."""
+    """하루치 관측이 목표 이탈인지 — 알림(M3)도 이 판정 하나를 쓴다.
+
+    tolerance 를 주지 않으면 watch.tolerance(직접 입력값). 자동 모드는 이력이 있어야
+    값이 나오므로 호출부(compute_streak)가 effective_tolerance 로 구해 넘긴다.
+    """
     if avg_rank is None or impressions <= 0:
         return watch.alert_on_no_impression
-    return avg_rank > watch.target_rank + watch.tolerance
+    return avg_rank > watch.target_rank + (watch.tolerance if tolerance is None else tolerance)
 
 
 def compute_streak(
     watch: KeywordWatch, snapshots_desc: list[KeywordRankSnapshot]
 ) -> int:
-    """최신 날짜부터 거슬러 세는 연속 이탈 횟수. 이탈 아닌 날을 만나면 멈춘다."""
+    """최신 날짜부터 거슬러 세는 연속 이탈 횟수. 이탈 아닌 날을 만나면 멈춘다.
+
+    허용 오차는 같은 이력으로 한 번 정한다 — 자동 모드에서 날짜마다 기준이 바뀌면
+    "어제는 이탈, 오늘 다시 보니 아님"처럼 판정이 흔들린다.
+    """
+    tolerance = effective_tolerance(watch, snapshots_desc)
     streak = 0
     for snap in snapshots_desc:
-        if not is_breached(watch, snap.avg_rank, snap.impressions):
+        if not is_breached(watch, snap.avg_rank, snap.impressions, tolerance):
             break
         streak += 1
     return streak

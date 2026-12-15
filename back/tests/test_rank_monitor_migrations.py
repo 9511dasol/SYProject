@@ -33,6 +33,8 @@ _M0013 = "20261125_0100_0013_tenant_columns.py"
 _M0014 = "20261125_0200_0014_audit_budget.py"
 # 순위 × 매출 연동 — 스냅샷에 성과 지표(광고비·전환수·전환매출액)를 더한다.
 _M0019 = "20261128_0002_0019_snapshot_performance.py"
+# 허용 오차 자동화 — 감시에 허용 오차 방식(직접 입력 / 자동)을 더한다.
+_M0020 = "20261215_0000_0020_watch_tolerance_mode.py"
 
 
 def _load(filename: str):
@@ -76,7 +78,7 @@ def _model_columns(model) -> set[str]:
 
 
 def test_migrations_create_schema_matching_models(engine):
-    _run_upgrades(engine, _M0009, _M0010, _M0011, _M0012, _M0013, _M0014, _M0019)
+    _run_upgrades(engine, _M0009, _M0010, _M0011, _M0012, _M0013, _M0014, _M0019, _M0020)
 
     for model, table in (
         (KeywordWatch, "keyword_watch"),
@@ -107,8 +109,8 @@ def test_upgrades_are_idempotent(engine):
     KeywordRankSnapshot.__table__.create(engine)
     RankAlertLog.__table__.create(engine)
 
-    _run_upgrades(engine, _M0009, _M0010, _M0011, _M0012, _M0013, _M0014, _M0019)   # 전부 건너뛰어야 한다
-    _run_upgrades(engine, _M0009, _M0010, _M0011, _M0012, _M0013, _M0014, _M0019)   # 두 번 돌려도 마찬가지
+    _run_upgrades(engine, _M0009, _M0010, _M0011, _M0012, _M0013, _M0014, _M0019, _M0020)   # 전부 건너뛰어야 한다
+    _run_upgrades(engine, _M0009, _M0010, _M0011, _M0012, _M0013, _M0014, _M0019, _M0020)   # 두 번 돌려도 마찬가지
 
     assert _columns(engine, "keyword_watch") == _model_columns(KeywordWatch)
 
@@ -142,3 +144,23 @@ def test_new_rows_get_defaults_for_alert_columns(engine):
         )).one()
     assert row[0] == 24          # 모델 기본값과 같은 값
     assert row[1] in (0, False)  # SQLite 는 불리언을 0/1 로 돌려준다
+
+
+def test_0020_existing_watches_stay_manual(engine):
+    """0020 이전에 등록된 감시는 전부 직접 입력 — 자동을 켜지 않은 감시는 지금과 같게 동작한다."""
+    _run_upgrades(engine, _M0009, _M0010, _M0011, _M0012, _M0013, _M0014, _M0019)
+    assert "tolerance_mode" not in _columns(engine, "keyword_watch")
+    with engine.begin() as conn:
+        conn.execute(sa.text(
+            "INSERT INTO keyword_watch "
+            "(company_id, keyword, device, target_rank, tolerance, breaches_required, "
+            " alert_on_no_impression, status, breach_streak, created_at) "
+            "VALUES (1, '기존키워드', 'all', 3.0, 0.5, 2, 1, 'active', 0, CURRENT_TIMESTAMP)"
+        ))
+
+    _run_upgrades(engine, _M0020)
+    with engine.begin() as conn:
+        mode = conn.execute(sa.text(
+            "SELECT tolerance_mode FROM keyword_watch WHERE keyword = '기존키워드'"
+        )).scalar_one()
+    assert mode == "manual"

@@ -53,6 +53,10 @@ class KeywordWatch(Base):
     # 목표를 얼마나 넘어야 "이탈"로 보는지. 2.9→3.4 같은 미세한 흔들림까지
     # 이탈로 세면 알림이 소음이 된다.
     tolerance: Mapped[float] = mapped_column(default=0.5)
+    # 허용 오차를 정하는 방식 — "manual": 위 tolerance 를 그대로 / "auto": 최근 30건 순위의
+    # 평소 변동폭으로 키워드마다 자동 산정(기능 B · B7). 늘 출렁이는 키워드에 0.5를 주면
+    # 매일 이탈이고, 안정적인 키워드에는 0.5가 너무 느슨하다. 기본은 지금과 같은 직접 입력.
+    tolerance_mode: Mapped[str] = mapped_column(String(10), default="manual", server_default="manual")
     # 연속 몇 **번의 기록**이 이탈해야 알림 대상으로 보는지 — 한 번 튄 값으로 오보를
     # 내지 않기 위함. 날짜가 아니라 기록 수다(업로드가 매일이라는 보장이 없다).
     breaches_required: Mapped[int] = mapped_column(default=2)
