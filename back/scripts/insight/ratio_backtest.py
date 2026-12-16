@@ -3,7 +3,7 @@
     cd back && uv run python scripts/insight/ratio_backtest.py [--db dev|prod] [--company 1]
     cd back && uv run python scripts/insight/ratio_backtest.py --synthetic     # DB 불필요
 
-광고비·클릭·매출(합산 지표)과 같은 판정 규칙(7일 · |z|≥3 3일, D8 제안)을 비율 지표에 걸면
+광고비·클릭·매출(합산 지표)과 같은 판정 규칙(7일 · |z|≥3 3일, D8)을 비율 지표에 걸면
 사건이 월 몇 건 나오는지 센다. 결과로 B9 — "비율 지표를 이상 탐지 대상에 넣을까" — 를 정한다.
 
 비율은 합산 지표와 계산이 다르다.
@@ -14,7 +14,7 @@
   못 미치는 창은 판정하지 않는다.
 - ROAS 는 매출을 모으기 시작한 날 이후만 본다(그 전은 매출 0이라 ROAS 0%가 된다).
 
-수용 기준(D8 제안)은 "계정 전체 알림 월 2건 이하"다. 광고비·클릭·매출 3종이 이미 월 약
+수용 기준(D8)은 "계정 전체 알림 월 2건 이하"다. 광고비·클릭·매출 3종이 이미 월 약
 1.1건(anomaly_backtest)이므로, 비율 3종을 더하려면 계정 전체 비율 사건이 월 0.9건 이하여야 한다.
 """
 
@@ -36,10 +36,10 @@ from _common import (
 )
 
 SMOOTH_DAYS = 7
-SUSTAIN = dict(sustain_z=3.0, sustain_days=3)  # D8 제안값 — 합산 지표와 같다
+SUSTAIN = dict(sustain_z=3.0, sustain_days=3)  # D8 확정값 — 합산 지표와 같다
 MAJOR_SHARE = 0.10
 EXISTING_ACCOUNT_EVENTS_PER_MONTH = 1.1  # 광고비·클릭·매출 3종 (2026-12-15 (5) 실측)
-ACCOUNT_ALERT_BUDGET = 2.0  # D8 제안 수용 기준
+ACCOUNT_ALERT_BUDGET = 2.0  # D8 수용 기준
 
 # 지표 → (분자, 분모, 최소 조건을 볼 열, 7일 최소값)
 RATIOS = {
@@ -134,7 +134,7 @@ def backtest(args) -> None:
     verdict = "통과" if total <= ACCOUNT_ALERT_BUDGET else "초과"
     print(
         f"\n== 계정 전체 알림: 기존 3종 약 {EXISTING_ACCOUNT_EVENTS_PER_MONTH} + 비율 3종 {account_per_month:.2f}"
-        f" = 월 {total:.2f}건 → D8 제안 기준(월 {ACCOUNT_ALERT_BUDGET}건 이하) {verdict}"
+        f" = 월 {total:.2f}건 → D8 기준(월 {ACCOUNT_ALERT_BUDGET}건 이하) {verdict}"
     )
     print(f"\n== 사건 최근 {args.recent}건 (시작일, 마지막 판정일, 대상, 지표, 평균 z) — 담당자와 대조할 것")
     for row in sorted(rows, reverse=True)[: args.recent]:

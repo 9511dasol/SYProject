@@ -8,7 +8,8 @@ dev / prod 결과가 같다.
 
 일별 방식(zscores)은 사건 수가 적지만 지속 하락을 놓치고(synthetic_check),
 7일 평균 방식(zscores_weekly)은 하락을 잡지만 사건 수가 많다. 어느 쪽을 쓸지는
-docs/분석알고리즘-개발할일.md 의 D8 결정 사항이다.
+docs/분석알고리즘-개발할일.md 의 D8 — 7일 평균 · |z|≥3 3일로 확정(2026-12-16). 제품 규칙 그대로의
+소급은 product_backtest.py.
 """
 
 from __future__ import annotations
