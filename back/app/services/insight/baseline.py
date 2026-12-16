@@ -82,8 +82,12 @@ def fill_daily(series: Series) -> list[tuple[date, float]]:
 # ── 순위 알림 허용 오차 자동값 (B7) ──────────────────────────────────────────
 
 AUTO_TOLERANCE_K = 2.0  # MAD 표준편차 환산값의 몇 배까지를 평소 흔들림으로 볼지
-AUTO_TOLERANCE_MIN = 0.3  # 안정적인 키워드도 이보다 좁히지 않는다 — 소수점 흔들림까지 이탈로 세지 않게
-AUTO_TOLERANCE_MAX = 2.0  # 출렁이는 키워드도 이보다 넓히지 않는다 — 진짜 하락을 덮지 않게
+AUTO_TOLERANCE_MIN = (
+    0.3  # 안정적인 키워드도 이보다 좁히지 않는다 — 소수점 흔들림까지 이탈로 세지 않게
+)
+AUTO_TOLERANCE_MAX = (
+    2.0  # 출렁이는 키워드도 이보다 넓히지 않는다 — 진짜 하락을 덮지 않게
+)
 
 
 def auto_tolerance(ranks: Sequence[float]) -> float:
@@ -259,7 +263,40 @@ def detect_events(
     days = fill_daily(series)
     zs = weekly_z(days, window=window, smooth=smooth)
     position = {d: i for i, (d, _) in enumerate(days)}
+    groups = _group_runs(zs, sustain_z, sustain_days, gap_days)
 
+    # 변화 시작일 추정 — 요일 보정값의 계단
+    events = []
+    for g in groups:
+        first = position[g["run_first"]]
+        base_end = first - smooth + 1  # 판정 첫날의 기준선 창 끝(배타)
+        base = build_baseline(days[max(0, base_end - window) : base_end])
+        if base is not None:
+            adjusted = [(d, base.adjusted(v, d.weekday())) for d, v in days]
+        else:
+            adjusted = list(days)
+        events.append(_event(g, adjusted, first, position[g["end"]] + 1))
+    return events
+
+
+def _event(
+    g: dict, values: Sequence[tuple[date, float]], first: int, end: int
+) -> Event:
+    """묶인 판정 하나를 사건으로 — 시작일은 판정 첫날 앞 START_LOOKBACK_DAYS 일 안의 계단."""
+    lo = max(0, first - START_LOOKBACK_DAYS)
+    return Event(
+        start=values[_step_start(values, lo, first, end)][0],
+        detected=g["detected"],
+        end=g["end"],
+        direction=g["direction"],
+        mean_z=round(sum(g["zs"]) / len(g["zs"]), 1),
+    )
+
+
+def _group_runs(
+    zs: Sequence[tuple[date, float]], sustain_z: float, sustain_days: int, gap_days: int
+) -> list[dict]:
+    """z 계열에서 연속 판정을 찾아 사건 단위로 묶는다 (합산·비율 지표 공통)."""
     # 1) 연속 판정 → (방향, 연속 첫날, 확정일, 이 날의 z)
     flagged: list[tuple[int, date, date, float]] = []
     run_dir, run_len, run_start = 0, 0, None
@@ -294,26 +331,109 @@ def detect_events(
                 }
             )
 
-    # 3) 변화 시작일 추정 — 요일 보정값의 계단
-    events = []
-    for g in groups:
-        first = position[g["run_first"]]
-        base_end = first - smooth + 1  # 판정 첫날의 기준선 창 끝(배타)
-        base = build_baseline(days[max(0, base_end - window) : base_end])
-        if base is not None:
-            adjusted = [(d, base.adjusted(v, d.weekday())) for d, v in days]
-        else:
-            adjusted = list(days)
-        lo = max(0, first - START_LOOKBACK_DAYS)
-        end = position[g["end"]] + 1
-        start = adjusted[_step_start(adjusted, lo, first, end)][0]
-        events.append(
-            Event(
-                start=start,
-                detected=g["detected"],
-                end=g["end"],
-                direction=g["direction"],
-                mean_z=round(sum(g["zs"]) / len(g["zs"]), 1),
-            )
-        )
-    return events
+    return groups
+
+
+# ── 비율 지표 (B9) ───────────────────────────────────────────────────────────
+
+# 비율 하나를 판정할 7일 창의 최소 분모 규모 — 기획 4-2 "일 노출 1,000 · 일 클릭 30에 못 미치면
+# 7일 합산" 을 7일로 늘린 값. 이보다 작은 창은 판정하지 않는다(전환 몇 건에 비율이 널뛴다).
+RATIO_MIN_GATE_7D = 7 * 30
+
+RatioSeries = Sequence[
+    tuple[date, float, float, float]
+]  # (날짜, 분자, 분모, 최소 조건을 볼 값)
+
+
+def _fill_ratio(series: RatioSeries) -> list[tuple[date, float, float, float]]:
+    """첫 기록일부터 마지막 기록일까지 하루도 빠짐없이 — 빈 날은 0 (같은 날짜는 더한다)."""
+    if not series:
+        return []
+    by_day: dict[date, list[float]] = {}
+    for d, n, den, g in series:
+        acc = by_day.setdefault(d, [0.0, 0.0, 0.0])
+        acc[0] += n
+        acc[1] += den
+        acc[2] += g
+    first, last = min(by_day), max(by_day)
+    out = []
+    for k in range((last - first).days + 1):
+        d = first + timedelta(days=k)
+        n, den, g = by_day.get(d, (0.0, 0.0, 0.0))
+        out.append((d, n, den, g))
+    return out
+
+
+def ratio_weekly_z(
+    series: RatioSeries,
+    *,
+    min_gate: float = RATIO_MIN_GATE_7D,
+    window: int = WINDOW_DAYS,
+    smooth: int = SMOOTH_DAYS,
+) -> list[tuple[date, float]]:
+    """비율 지표의 7일 z — **7일 합계의 비율**(분자 합 / 분모 합)을 직전 56일 안 7일 창들과 비교.
+
+    하루 비율의 평균이 아니라 합계의 비율이라, 클릭 몇 번인 날의 0%·100% 가 평균을 흔들지
+    않는다. 7일 창이 요일을 한 바퀴 돌므로 요일 보정은 하지 않는다. 분모 규모(gate 합)가
+    min_gate 에 못 미치는 창은 판정하지도, 기준선에 넣지도 않는다.
+    원형: scripts/insight/ratio_backtest.py (실데이터 32.7개월 — 2026-12-16)
+    """
+    days = _fill_ratio(series)
+    n = [x[1] for x in days]
+    d = [x[2] for x in days]
+    g = [x[3] for x in days]
+
+    def pooled(lo: int, hi: int) -> float | None:
+        den = sum(d[lo:hi])
+        if sum(g[lo:hi]) < min_gate or den <= 0:
+            return None
+        return sum(n[lo:hi]) / den
+
+    out = []
+    for i in range(window + smooth - 1, len(days)):
+        start = i - smooth + 1
+        recent = pooled(start, i + 1)
+        if recent is None:
+            continue
+        base = [
+            r
+            for j in range(start - window, start - smooth + 1)
+            if (r := pooled(j, j + smooth)) is not None
+        ]
+        if len(base) < (window - smooth + 1) // 2:
+            continue
+        med = st.median(base)
+        mad = max(st.median(abs(x - med) for x in base), MAD_FLOOR_RATIO * abs(med))
+        if mad <= 0:
+            continue
+        out.append((days[i][0], Z_SCALE * (recent - med) / mad))
+    return out
+
+
+def detect_ratio_events(
+    series: RatioSeries,
+    *,
+    min_gate: float = RATIO_MIN_GATE_7D,
+    sustain_z: float = SUSTAIN_Z,
+    sustain_days: int = SUSTAIN_DAYS,
+    gap_days: int = EVENT_GAP_DAYS,
+    window: int = WINDOW_DAYS,
+    smooth: int = SMOOTH_DAYS,
+) -> list[Event]:
+    """비율 지표의 지속 이탈 사건 — 판정 규칙(|z|≥3 3일, 7일 안 묶기)은 합산 지표와 같다.
+
+    시작일은 하루 비율의 계단으로 찾는다. 분모가 0인 날은 앞날 비율을 이어 쓴다.
+    """
+    days = _fill_ratio(series)
+    zs = ratio_weekly_z(days, min_gate=min_gate, window=window, smooth=smooth)
+    position = {x[0]: i for i, x in enumerate(days)}
+    rates: list[tuple[date, float]] = []
+    last = 0.0
+    for day, num, den, _ in days:
+        if den > 0:
+            last = num / den
+        rates.append((day, last))
+    return [
+        _event(g, rates, position[g["run_first"]], position[g["end"]] + 1)
+        for g in _group_runs(zs, sustain_z, sustain_days, gap_days)
+    ]

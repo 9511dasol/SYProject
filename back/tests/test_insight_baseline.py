@@ -19,7 +19,9 @@ from app.services.insight.baseline import (
     build_baseline,
     daily_z,
     detect_events,
+    detect_ratio_events,
     fill_daily,
+    ratio_weekly_z,
     weekly_z,
 )
 
@@ -337,3 +339,76 @@ def test_noisy_normal_series_false_event_rate():
     events = sum(len(detect_events(s)) for s in series)
     judged_days = sum(len(weekly_z(s)) for s in series)
     assert events / (judged_days / 30) <= 0.25
+
+
+# ── 비율 지표 (B9) ───────────────────────────────────────────────────────────
+
+
+def _ratio_series(seed: int, clicks: float, drop: float = 0.0):
+    """(날짜, 전환, 클릭, 클릭) — 전환율 2%, CHANGE_DAY 부터 drop 만큼 하락. 클릭 ±10%."""
+    rng = random.Random(seed)
+    out = []
+    for k in range(N_NORMAL + N_AFTER):
+        d = D0 + timedelta(days=k)
+        clk = clicks * WEEKLY[d.weekday()] * rng.gauss(1, 0.1)
+        rate = 0.02 * ((1 - drop) if d >= CHANGE_DAY else 1)
+        conv = max(0.0, rng.gauss(clk * rate, (clk * rate) ** 0.5))
+        out.append((d, conv, clk, clk))
+    return out
+
+
+def _ratio_prototype():
+    sys.path.insert(0, str(_PROTOTYPE_DIR))
+    try:
+        import ratio_backtest
+    finally:
+        sys.path.remove(str(_PROTOTYPE_DIR))
+    return ratio_backtest
+
+
+@pytest.mark.parametrize(
+    ("seed", "clicks", "drop"), [(0, 4_000, 0.0), (5, 4_000, 0.3), (9, 60, 0.2)]
+)
+def test_ratio_weekly_z_matches_the_backtest_prototype(seed, clicks, drop):
+    """B9 실데이터 소급(월 0.45건)을 원형 스크립트로 냈다 — 제품 점수가 같아야 그 수치를 옮겨 말할 수 있다."""
+    import pandas as pd
+
+    days = _ratio_series(seed, clicks, drop)
+    ours = dict(ratio_weekly_z(days))
+    idx = pd.to_datetime([d for d, *_ in days])
+    num, den = (pd.Series([x[i] for x in days], index=idx) for i in (1, 2))
+    proto = _ratio_prototype()
+    theirs = {
+        ts.date(): z
+        for ts, z in proto.zscores_ratio(num, den, den, proto.RATIOS["cvr"][3]).items()
+    }
+
+    assert ours.keys() == theirs.keys()
+    for d, z in theirs.items():
+        assert ours[d] == pytest.approx(z, rel=1e-9, abs=1e-9), d
+
+
+def test_ratio_drop_is_found_and_dated_near_the_change():
+    events = detect_ratio_events(_ratio_series(5, 4_000, drop=0.3))
+
+    assert len(events) == 1
+    e = events[0]
+    assert e.direction == -1
+    assert abs((e.start - CHANGE_DAY).days) <= 2
+    assert (e.detected - CHANGE_DAY).days <= 7
+
+
+def test_flat_ratio_has_no_events_and_small_windows_are_not_scored():
+    assert detect_ratio_events(_ratio_series(0, 4_000)) == []
+    # 7일 클릭 210 미만 — 판정 점수 자체가 없다
+    assert ratio_weekly_z(_ratio_series(1, 20, drop=0.5)) == []
+
+
+def test_ratio_is_pooled_not_averaged():
+    """클릭 1번에 전환 1건(100%)인 날이 섞여도 7일 합계 비율은 거의 안 움직인다."""
+    days = _ratio_series(0, 4_000)
+    spiky = [
+        (d, 1.0, 1.0, 1.0) if d.weekday() == 6 and d >= CHANGE_DAY else x
+        for x, d in ((x, x[0]) for x in days)
+    ]
+    assert detect_ratio_events(spiky) == []

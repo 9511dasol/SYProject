@@ -925,9 +925,13 @@ def get_summary(
 
         # 평소 범위·계절 보정(기능 B) — 계정 전체만. 일별 이력 한 번 읽어 둘 다 계산한다.
         if is_feature_enabled(db, USUAL_RANGE_FLAG) and rows:
-            daily = query_daily_totals(db, ctx.company_id, month_bounds(year, month)[1])
+            month_end = month_bounds(year, month)[1]
+            daily = query_daily_totals(db, ctx.company_id, month_end)
+            # 매출 미수집 달(B10) — ROAS 판정과 매출 계절 보정이 같이 쓴다
+            not_collected = query_revenue_not_collected_months(db, ctx.company_id, month_end)
             report_dict["usual_range"] = [
-                MetricUsualRange.from_range(r) for r in usual_ranges(daily, year, month)
+                MetricUsualRange.from_range(r)
+                for r in usual_ranges(daily, year, month, revenue_not_collected=not_collected)
             ]
             if report_dict["compare_mom"] is not None:
                 report_dict["compare_mom"].seasonal = [
@@ -937,9 +941,7 @@ def get_summary(
                         (year, month),
                         (mom_year, mom_month),
                         # 매출 미수집 달은 매출 표본에서 뺀다 (B10)
-                        revenue_not_collected=query_revenue_not_collected_months(
-                            db, ctx.company_id, month_bounds(year, month)[1]
-                        ),
+                        revenue_not_collected=not_collected,
                     ).items()
                 ]
         return ReportResponse(**report_dict)

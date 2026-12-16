@@ -4,6 +4,9 @@
 여기서는 DB에서 계정 전체 일별 합계를 읽어 한 달 리포트에 필요한 모양으로 자른다.
 
 - 평소 범위(KPI 배지·일별 차트 띠): 광고비·클릭·매출 — D8 제안 대상 지표
+  + 비율 지표 전환율·ROAS (B9, 2026-12-16) — 7일 합계의 비율로 판정. 하루 비율은 잡음이 커
+  차트 띠는 만들지 않는다. CTR 은 실데이터에서 사건이 가장 잦고(월 0.43건) 원인이 여러
+  갈래라 넣지 않았다
 - 계절 보정(기간 비교 표 열): 합산 지표 다섯 개 — 비율 지표는 합계의 비율이라 계절성이
   분자·분모에 함께 들어가 따로 보정하지 않는다
 
@@ -28,6 +31,8 @@ from app.services.insight.baseline import (
     Event,
     build_baseline,
     detect_events,
+    detect_ratio_events,
+    ratio_weekly_z,
     fill_daily,
     weekly_z,
 )
@@ -38,11 +43,16 @@ from app.services.insight.seasonal import (
     seasonal_adjustment,
 )
 
-RangeMetric = Literal["cost", "clicks", "revenue"]
+RangeMetric = Literal["cost", "clicks", "revenue", "cvr", "roas"]
 SeasonalMetric = Literal["impressions", "clicks", "cost", "total_conv", "revenue"]
 RangeStatus = Literal["in", "out", "insufficient"]
 
-RANGE_METRICS: tuple[RangeMetric, ...] = ("cost", "clicks", "revenue")
+RANGE_METRICS: tuple[RangeMetric, ...] = ("cost", "clicks", "revenue", "cvr", "roas")
+# 비율 지표 → (분자, 분모). 최소 조건은 둘 다 클릭 수로 본다 (7일 클릭 210 — 기획 4-2)
+RATIO_PARTS: dict[str, tuple[str, str]] = {
+    "cvr": ("total_conv", "clicks"),
+    "roas": ("revenue", "cost"),
+}
 SEASONAL_METRICS: tuple[SeasonalMetric, ...] = (
     "impressions",
     "clicks",
@@ -180,8 +190,67 @@ def metric_range(
     )
 
 
-def usual_ranges(daily: list[DailyTotal], year: int, month: int) -> list[MetricRange]:
-    return [metric_range(daily, m, year, month) for m in RANGE_METRICS]
+def ratio_range(
+    daily: list[DailyTotal],
+    metric: RangeMetric,
+    year: int,
+    month: int,
+    *,
+    revenue_not_collected: Collection[YearMonth] = (),
+) -> MetricRange:
+    """비율 지표(전환율·ROAS) 한 달의 평소 범위 판정 — 7일 합계의 비율 (B9).
+
+    ROAS 는 매출을 모으기 시작한 날부터만 보고, 매출 미수집 달(B10)의 날은 분자·분모·조건을
+    모두 0으로 둔다 — 그 날들은 판정에도 기준선에도 들어가지 않는다. 그냥 두면 매출 열이
+    빠진 달마다 "ROAS 급락"이 잡힌다. 리포트 달 자체가 미수집이면 "기록 부족"이다.
+    """
+    start, end = month_bounds(year, month)
+    if metric == "roas" and (year, month) in revenue_not_collected:
+        # 이 달 자체가 미수집이면 이 달 ROAS 는 믿을 수 없다 — 앞달 며칠로 "평소 범위 안"이라고
+        # 말하지 않는다 (B10 의 매출 계절 보정과 같은 원칙)
+        return MetricRange(metric=metric, status="insufficient", events=(), last_scored=None)
+    num, den = RATIO_PARTS[metric]
+    rows = [
+        t for t in daily if start - timedelta(DETECTION_LOOKBACK_DAYS) <= t.day < end
+    ]
+    if metric == "roas":
+        first_revenue = next((t.day for t in daily if t.revenue > 0), None)
+        rows = [t for t in rows if first_revenue is not None and t.day >= first_revenue]
+    series = [
+        (t.day, 0.0, 0.0, 0.0)
+        if metric == "roas" and (t.day.year, t.day.month) in revenue_not_collected
+        else (t.day, getattr(t, num), getattr(t, den), t.clicks)
+        for t in rows
+    ]
+    scored = [d for d, _ in ratio_weekly_z(series) if start <= d < end]
+    if not scored:
+        return MetricRange(
+            metric=metric, status="insufficient", events=(), last_scored=None
+        )
+    events = tuple(
+        e for e in detect_ratio_events(series) if e.start < end and e.end >= start
+    )
+    return MetricRange(
+        metric=metric,
+        status="out" if events else "in",
+        events=events,
+        last_scored=scored[-1],
+    )
+
+
+def usual_ranges(
+    daily: list[DailyTotal],
+    year: int,
+    month: int,
+    *,
+    revenue_not_collected: Collection[YearMonth] = (),
+) -> list[MetricRange]:
+    return [
+        ratio_range(daily, m, year, month, revenue_not_collected=revenue_not_collected)
+        if m in RATIO_PARTS
+        else metric_range(daily, m, year, month)
+        for m in RANGE_METRICS
+    ]
 
 
 # ── 계절 보정 (월 단위) ──────────────────────────────────────────────────────

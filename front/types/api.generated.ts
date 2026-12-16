@@ -3110,7 +3110,7 @@ export interface components {
              * Metric
              * @enum {string}
              */
-            metric: "cost" | "clicks" | "revenue";
+            metric: "cost" | "clicks" | "revenue" | "cvr" | "roas";
             /**
              * Status
              * @enum {string}

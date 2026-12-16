@@ -189,11 +189,11 @@ class UsualRangeDay(BaseModel):
 class MetricUsualRange(BaseModel):
     """계정 전체 지표 하나의 이 달 평소 범위 판정."""
 
-    metric: Literal["cost", "clicks", "revenue"]
+    metric: Literal["cost", "clicks", "revenue", "cvr", "roas"]
     status: Literal["in", "out", "insufficient"]
     text: str  # "11월 18일부터 평소보다 높음"
     events: list[UsualRangeEvent]
-    band: list[UsualRangeDay]
+    band: list[UsualRangeDay]  # 비율 지표(cvr·roas)는 빈 목록 — 하루 비율은 잡음이 커 띠를 그리지 않는다
 
     @classmethod
     def from_range(cls, r: MetricRange) -> MetricUsualRange:

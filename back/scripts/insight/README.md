@@ -15,6 +15,7 @@
 | `data_profile.py` | 일 단위 여부, 매체별 채움 비율, 매출 미수집 의심 달, 순위 스냅샷 수 (T0-1~4) | dev / prod |
 | `decompose_real.py` | 실제 두 달로 기여도 분해 — 매체×요인, 두 묶음, 끌어내린/받쳐 준 요인, ROAS 분해 | dev / prod |
 | `anomaly_backtest.py` | 이상 탐지 규칙별 과거 전체 사건 수, 최근 사건 목록 | dev / prod |
+| `ratio_backtest.py` | 비율 지표(CTR·전환율·ROAS)를 7일 합계 비율로 판정했을 때 월 사건 수와 D8 기준 통과 여부 (B9). `--synthetic`은 가상 계열로 탐지 지연·헛판정 | dev / prod · `--synthetic`은 불필요 |
 | `prod_compare.py` | 개발·운영 DB 배율 대조, 한 매체의 운영 주간 추이 | dev + prod |
 
 ```powershell
@@ -23,6 +24,8 @@ uv run python scripts/insight/synthetic_check.py
 uv run python scripts/insight/data_profile.py
 uv run python scripts/insight/decompose_real.py --prev 2026-09 --curr 2026-10
 uv run python scripts/insight/anomaly_backtest.py
+uv run python scripts/insight/ratio_backtest.py
+uv run python scripts/insight/ratio_backtest.py --synthetic
 uv run python scripts/insight/prod_compare.py --trend 구글DA --trend-from 2026-09-14 --trend-to 2026-10-11
 ```
 

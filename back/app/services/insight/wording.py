@@ -160,6 +160,8 @@ METRIC_NAMES: dict[str, str] = {
     "cost": "광고비",
     "total_conv": "전환수",
     "revenue": "매출",
+    "cvr": "전환율",
+    "roas": "ROAS",
 }
 
 

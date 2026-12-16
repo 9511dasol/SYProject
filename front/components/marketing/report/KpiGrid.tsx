@@ -1,6 +1,10 @@
 import type { MediaSummary, MetricUsualRange, UsualRangeMetric } from '@/types/marketing';
 import { DeltaChip, KpiCard } from './Badges';
 import { COMPARE_METRICS, metricDelta } from './compare';
+
+function convRateOf(s: MediaSummary): number {
+  return s.clicks > 0 ? s.total_conv / s.clicks : 0;
+}
 import { fmt } from './shared';
 
 /** 요약 탭 맨 위의 지표 카드 묶음 — 비교 기간(전월·전년동월)이 있으면 증감 칩이 붙는다 */
@@ -15,12 +19,12 @@ export default function KpiGrid({
   mom?: MediaSummary;
   /** 전년동월 합계 — 그 달 데이터가 없으면 undefined */
   yoy?: MediaSummary;
-  /** 계정 전체 광고비·클릭·매출의 평소 범위 판정 — 기능 B 플래그가 꺼져 있으면 빈 배열 */
+  /** 계정 전체 광고비·클릭·매출·전환율·ROAS 의 평소 범위 판정 — 기능 B 플래그가 꺼져 있으면 빈 배열 */
   usualRange?: MetricUsualRange[];
 }) {
   const usual = (metric: UsualRangeMetric) => usualRange?.find((r) => r.metric === metric);
 
-  const convRate = total.clicks > 0 ? total.total_conv / total.clicks : 0;
+  const convRate = convRateOf(total);
 
   // ROAS 손익분기 미달은 액션 제안(actions.ts)도 잡지만, 거기까지 스크롤하지 않는
   // 사람이 더 많다. 같은 임계값을 카드에서도 한 번 알린다.
@@ -56,14 +60,27 @@ export default function KpiGrid({
           deltas={deltasOf('cost')}
           usual={usual('cost')}
         />
-        <KpiCard
-          label="총 전환수"
-          value={fmt.dec(total.total_conv)}
-          sub={`전환율 ${fmt.pct(convRate)}`}
-          deltas={deltasOf('total_conv')}
-        />
+        <KpiCard label="총 전환수" value={fmt.dec(total.total_conv)} deltas={deltasOf('total_conv')} />
       </div>
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+        {/* 전환율은 기간 비교 표(COMPARE_METRICS)에 없는 지표라 증감 칩을 여기서 만든다 */}
+        <KpiCard
+          label="전환율"
+          value={fmt.pct(convRate)}
+          deltas={
+            mom || yoy ? (
+              <>
+                {mom && (
+                  <DeltaChip name="전월" delta={metricDelta(convRate, convRateOf(mom), 'up-good', true)} />
+                )}
+                {yoy && (
+                  <DeltaChip name="전년" delta={metricDelta(convRate, convRateOf(yoy), 'up-good', true)} />
+                )}
+              </>
+            ) : undefined
+          }
+          usual={usual('cvr')}
+        />
         <KpiCard label="회원가입" value={fmt.dec(total.signup)} deltas={deltasOf('signup')} />
         <KpiCard label="구매완료" value={fmt.dec(total.purchase)} deltas={deltasOf('purchase')} />
         <KpiCard
@@ -77,6 +94,7 @@ export default function KpiGrid({
           value={fmt.pct(total.roas)}
           deltas={deltasOf('roas')}
           warning={roasWarning}
+          usual={usual('roas')}
         />
       </div>
     </>

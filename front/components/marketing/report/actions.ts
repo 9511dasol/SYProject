@@ -47,13 +47,19 @@ export interface ActionSuggestion {
   actions: string[];
   /**
    * 이 제안을 "참고"로 낮출 수 있는 평소 범위 지표(기능 B) — 전부 평소 범위 안이면 낮춘다.
-   * 비우면 낮추지 않는다: ROAS 100% 미만(손익 문제는 평소여도 본다), 전환율(평소 범위가
-   * 없는 지표), 매체별 룰(평소 범위는 계정 전체만).
+   * 비우면 낮추지 않는다: ROAS 100% 미만(손익 문제는 평소여도 본다), 매체별 룰(평소 범위는
+   * 계정 전체만).
    */
   usualMetrics?: UsualRangeMetric[];
 }
 
-const USUAL_NAMES: Record<UsualRangeMetric, string> = { cost: '광고비', clicks: '클릭', revenue: '매출' };
+const USUAL_NAMES: Record<UsualRangeMetric, string> = {
+  cost: '광고비',
+  clicks: '클릭',
+  revenue: '매출',
+  cvr: '전환율',
+  roas: 'ROAS',
+};
 
 /**
  * 고정 임계값은 넘었지만 관련 지표가 모두 이 계정의 평소 범위 안이면 "점검 필요" → "참고".
@@ -130,7 +136,9 @@ export function buildActionSuggestions(data: ReportData): ActionSuggestion[] {
         // 예산을 옮겨서인지, 매체 자체가 나빠져서인지 — 대응이 완전히 다르다
         (roasSplit ? ` · 매체 자체 효율 ${pp(roasSplit.rate)} · 예산 이동 ${pp(roasSplit.mix)}` : ''),
       actions: ['키워드 입찰가 확인', '매출 상위 키워드에 예산 집중', '전환 매출 집계 누락 여부 확인'],
-      usualMetrics: ['revenue', 'cost'],
+      // ROAS 자체의 평소 범위(B9) — 광고비·매출 각각은 평소 안이어도 둘이 반대로 움직이면
+      // ROAS 는 벗어날 수 있어, 두 지표보다 ROAS 하나를 보는 쪽이 정확하다
+      usualMetrics: ['roas'],
     });
   }
 
@@ -174,6 +182,7 @@ export function buildActionSuggestions(data: ReportData): ActionSuggestion[] {
       title: '클릭은 유지되는데 전환율이 떨어졌습니다',
       evidence: `전환율 ${pct(cr, 2)} (전월 ${pct(momCr, 2)})` + impact(decomposition, 'cvr', '전환율'),
       actions: ['랜딩페이지·전환 경로 점검', '프로모션/가격 변경 여부 확인', '전환 스크립트 정상 동작 확인'],
+      usualMetrics: ['cvr'],
     });
   }
 

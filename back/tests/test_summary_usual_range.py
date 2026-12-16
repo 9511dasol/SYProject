@@ -129,7 +129,7 @@ def test_cost_step_is_out_of_usual_range_from_the_day_it_rose(client, session_fa
     _seed_daily(session_factory)
     ranges = _by_metric(_summary(client))
 
-    assert set(ranges) == {"cost", "clicks", "revenue"}
+    assert set(ranges) == {"cost", "clicks", "revenue", "cvr", "roas"}
     cost = ranges["cost"]
     assert cost["status"] == "out"
     event = cost["events"][-1]
@@ -211,7 +211,7 @@ def test_flag_off_leaves_both_empty(client, session_factory):
 def test_flag_on_explicitly(client, session_factory):
     _set_flag(session_factory, "true")
     _seed_daily(session_factory)
-    assert len(_summary(client)["usual_range"]) == 3
+    assert len(_summary(client)["usual_range"]) == 5
 
 
 def test_other_company_rows_do_not_leak_into_usual_range(client, session_factory):
@@ -302,3 +302,82 @@ def test_no_revenue_seasonal_when_this_comparison_month_was_not_collected(
     metrics = {s["metric"] for s in _summary(client)["compare_mom"]["seasonal"]}
     assert "revenue" not in metrics
     assert "cost" in metrics
+
+
+# ── 비율 지표 — 전환율·ROAS (B9) ─────────────────────────────────────────────
+
+
+def test_roas_drops_out_of_usual_range_when_spend_rises_but_revenue_does_not(
+    client, session_factory
+):
+    """광고비만 11-11부터 60% 늘렸다 → ROAS 가 약 37% 낮아진다. 전환율(전환/클릭)은 그대로."""
+    _seed_daily(session_factory)
+    ranges = _by_metric(_summary(client))
+
+    roas = ranges["roas"]
+    assert roas["status"] == "out"
+    event = roas["events"][-1]
+    assert event["direction"] == -1 and event["ongoing"] is True
+    assert abs((date.fromisoformat(event["start"]) - STEP_DAY).days) <= 1
+    assert roas["text"].endswith("부터 평소보다 낮음")
+
+    assert ranges["cvr"]["status"] == "in"
+    # 하루 비율은 잡음이 커 차트 띠를 만들지 않는다
+    assert roas["band"] == [] and ranges["cvr"]["band"] == []
+
+
+def _seed_ratio_days(session_factory, clicks: float, cvr_after: float = 0.02) -> None:
+    """광고비·클릭·매출은 그대로, 11-11부터 전환율만 cvr_after 로 — 클릭 수는 인자로."""
+    rng = random.Random(2)
+    db = session_factory()
+    d = date(2026, 6, 1)
+    while d < date(2026, 12, 1):
+        w = WEEKLY[d.weekday()]
+        clk = clicks * w * rng.gauss(1, 0.05)
+        rate = cvr_after if d >= STEP_DAY else 0.02
+        row = _row(d, 1_100_000 * w, clk, 8_000_000 * w)
+        row.purchase = clk * rate * rng.gauss(1, 0.05)
+        db.add(row)
+        d += timedelta(days=1)
+    db.commit()
+    db.close()
+
+
+def test_conversion_rate_drop_is_out_of_usual_range(client, session_factory):
+    _seed_ratio_days(session_factory, clicks=4_000, cvr_after=0.013)  # 전환율 35% 하락
+    cvr = _by_metric(_summary(client))["cvr"]
+
+    assert cvr["status"] == "out"
+    assert cvr["events"][-1]["direction"] == -1
+    assert cvr["text"].endswith("부터 평소보다 낮음")
+
+
+def test_ratio_is_not_judged_when_clicks_are_too_few(client, session_factory):
+    """7일 클릭 210 미만이면 전환 몇 건에 비율이 널뛰어 판정하지 않는다 — 기록 부족."""
+    _seed_ratio_days(session_factory, clicks=20, cvr_after=0.005)
+    ranges = _by_metric(_summary(client))
+
+    assert ranges["cvr"]["status"] == "insufficient"
+    assert ranges["roas"]["status"] == "insufficient"
+    assert (
+        ranges["cost"]["status"] != "insufficient"
+    )  # 합산 지표는 클릭 수와 상관없이 판정
+
+
+def test_roas_ignores_months_where_revenue_was_not_collected(client, session_factory):
+    """매출을 모으지 않은 달(B10)은 ROAS 0%가 아니라 '없던 날'로 본다 — 급락으로 잡지 않는다.
+
+    11월에 두 번째 매출 매체(구글SA)가 매출 열 없이 들어왔다. 그 매체는 6~10월엔 매출이 있었다.
+    """
+    _seed_ratio_days(session_factory, clicks=4_000)
+    db = session_factory()
+    d = date(2026, 6, 1)
+    while d < date(2026, 12, 1):
+        revenue = 0 if d >= date(2026, 11, 1) else 30_000_000
+        db.add(_row(d, 3_000_000, 4_000, revenue, media="구글SA"))
+        d += timedelta(days=1)
+    db.commit()
+    db.close()
+
+    roas = _by_metric(_summary(client))["roas"]
+    assert roas["status"] == "insufficient"  # 11월 창은 판정하지 않는다
