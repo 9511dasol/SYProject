@@ -1,10 +1,12 @@
+import logging
 from collections import Counter
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from functools import cached_property
 
 from sqlalchemy import func
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.models.marketing_model import (
@@ -31,6 +33,8 @@ from app.services.insight.decomposition import (
     usual_revenue_media,
 )
 from app.services.usual_range_service import account_data_end
+
+logger = logging.getLogger(__name__)
 
 
 def _safe_pct(new: float, old: float) -> float:
@@ -230,6 +234,10 @@ class PeriodComparison:
     # ── 기여도 분해(기능 A) — 전월(prev) → 당월, 전년 동월(yoy) → 당월 ────────
     breakdown: ChangeBreakdown | None = None
     yoy_breakdown: ChangeBreakdown | None = None
+
+    def without_breakdown(self) -> "PeriodComparison":
+        """기여도 분해를 뺀 비교 — 분해 표기가 실패했을 때 기능 A 이전과 같은 프롬프트·메일로 되돌린다."""
+        return replace(self, breakdown=None, yoy_breakdown=None)
 
 
 def _ordinal(year: int, month: int) -> int:
@@ -489,12 +497,33 @@ class AnalysisService:
         있으면 None."""
         if not self.breakdown_enabled:
             return None
-        result = build_breakdown(
-            _query_kpis(self.db, base_year, base_month, self.company_id),
-            _query_kpis(self.db, year, month, self.company_id),
-            self.usual_revenue_media(year, month),
+        result = self._isolated(
+            "기여도 분해",
+            lambda: build_breakdown(
+                _query_kpis(self.db, base_year, base_month, self.company_id),
+                _query_kpis(self.db, year, month, self.company_id),
+                self.usual_revenue_media(year, month),
+            ),
         )
         return self._with_change_starts(result, year, month, base_year, base_month)
+
+    def _isolated[T](self, what: str, compute: Callable[[], T]) -> T | None:
+        """기여도 분해(기능 A)는 부가 정보다 — 계산 코드가 실패해도 기간 비교·대시보드·코멘트·
+        메일은 분해 없이(기능 A 이전과 같게) 나가야 한다. 실패는 로그로만 남긴다.
+
+        DB 오류(SQLAlchemyError)는 삼키지 않고 올린다. 일시적인 오류라 같은 달을 다시 계산하면
+        분해가 붙는데, 여기서 빼 버리면 프롬프트가 달라져 코멘트 캐시가 빗나간다 — 미리보기에서
+        검토한 코멘트를 검토 안 한 새 코멘트로 덮어쓰고 메일로 보내게 된다. 그래서 코멘트·메일은
+        예전처럼 실패(재시도)로 두고, 대시보드(/summary)만 라우터에서 DB 오류까지 격리한다.
+        코드 오류는 같은 데이터면 매번 똑같이 나서 미리보기와 발송의 프롬프트가 같다.
+        """
+        try:
+            return compute()
+        except SQLAlchemyError:
+            raise
+        except Exception:
+            logger.exception("%s 계산 실패 — 분해 없이 계속합니다 (company=%s)", what, self.company_id)
+            return None
 
     def _with_change_starts(
         self,
@@ -505,6 +534,22 @@ class AnalysisService:
         base_month: int,
     ) -> ChangeBreakdown | None:
         """두 달이 붙어 있으면 상위 요인의 변화 시작일을 찾아 붙인다(A13)."""
+        if breakdown is None:
+            return None
+        # 변화 시작일은 분해에 덧붙는 정보 — 찾다가 실패하면 시작일 없는 분해를 그대로 낸다
+        found = self._isolated(
+            "변화 시작일", lambda: self._find_change_starts(breakdown, year, month, base_year, base_month)
+        )
+        return breakdown if found is None else found
+
+    def _find_change_starts(
+        self,
+        breakdown: ChangeBreakdown,
+        year: int,
+        month: int,
+        base_year: int,
+        base_month: int,
+    ) -> ChangeBreakdown:
         window = change_start_window(year, month, base_year, base_month)
         media = top_cell_media(breakdown)
         if window is None or not media:
@@ -725,7 +770,12 @@ class AnalysisService:
             yoy_is_exact=yoy_is_exact,
             breakdown=(
                 self._with_change_starts(
-                    build_breakdown(prev_map, curr_map, self.usual_revenue_media(curr_year, curr_month)),
+                    self._isolated(
+                        "전월 기여도 분해",
+                        lambda: build_breakdown(
+                            prev_map, curr_map, self.usual_revenue_media(curr_year, curr_month)
+                        ),
+                    ),
                     curr_year,
                     curr_month,
                     prev_year,
@@ -735,7 +785,12 @@ class AnalysisService:
                 else None
             ),
             yoy_breakdown=(
-                build_breakdown(yoy_map, curr_map, self.usual_revenue_media(curr_year, curr_month))
+                self._isolated(
+                    "전년 동월 기여도 분해",
+                    lambda: build_breakdown(
+                        yoy_map, curr_map, self.usual_revenue_media(curr_year, curr_month)
+                    ),
+                )
                 if self.breakdown_enabled
                 else None
             ),

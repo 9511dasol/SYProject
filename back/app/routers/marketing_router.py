@@ -1,7 +1,7 @@
 import logging
 import math
 import re
-import threading
+from contextlib import contextmanager
 from datetime import datetime
 from urllib.parse import quote
 
@@ -19,6 +19,8 @@ from fastapi import (
 )
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from app.core.ai_budget import require_ai_budget
 from app.core.database import SessionLocal
@@ -568,16 +570,25 @@ def _delete_periods(
 
 
 # 같은 기업의 "삭제 → 저장" 은 한 번에 하나씩 — 두 저장이 겹치면 한쪽의 삭제가 다른 쪽이
-# 막 넣은 행을 지우거나 되돌리기 스냅샷이 어긋난다. 예전에는 동기 저장이 이벤트 루프를
-# 붙잡아 우연히 직렬화됐지만, 스레드로 옮기면서 그 보장이 사라졌다(프로세스 1개라
-# 프로세스 안 잠금으로 충분하다).
-_save_locks: dict[int, threading.Lock] = {}
-_save_locks_guard = threading.Lock()
+# 막 넣은 행을 지우거나 되돌리기 스냅샷이 어긋난다. 잠금은 저장소의 기업별 쓰기 잠금과 같은
+# 것이라(같은 스레드는 재진입), CSV 업로드·행 수정처럼 저장소만 부르는 경로와도 서로 기다린다.
+_company_save_lock = marketing_repo.company_write_lock
 
 
-def _company_save_lock(company_id: int) -> threading.Lock:
-    with _save_locks_guard:
-        return _save_locks.setdefault(company_id, threading.Lock())
+@contextmanager
+def _interactive_write(company_id: int, timeout: float | None = None):
+    """요청이 기다리는 쓰기(행 수정·삭제·되돌리기·엑셀 동기 저장) — 다른 저장이 오래 걸리면 409.
+
+    끝없이 기다리면 요청마다 작업 스레드와 DB 커넥션을 붙잡아 다른 기업 요청까지 막힌다.
+    잠금을 잡은 뒤 블록 안에서 나는 CompanyBusyError 도 409 다(재진입이라 실제로는 안 난다).
+    """
+    try:
+        wait = marketing_repo.INTERACTIVE_WAIT_SECONDS if timeout is None else timeout
+        with _company_save_lock(company_id).hold(wait):
+            yield
+    except marketing_repo.CompanyBusyError as exc:
+        logger.warning("저장 잠금 대기 시간 초과 (company=%s)", exc.company_id)
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 def _run_save_task(
@@ -602,6 +613,8 @@ def _run_save_task(
         # ── 1단계: replace 시 기존 행 삭제 (독립 트랜잭션으로 먼저 커밋) ──────────
         with _company_save_lock(company_id):
             deleted, delete_undo_id, pre_delete_rows = 0, "", []
+            # 합칠 수 없는 같은 날짜·매체 행은 기간을 지우기 전에 거절한다
+            marketing_repo.check_duplicate_keys(df)
             if replace:
                 deleted, delete_undo_id, pre_delete_rows = _delete_periods(periods, company_id)
 
@@ -612,6 +625,13 @@ def _run_save_task(
             # 한 달치 데이터가 통째로 사라지지 않는다.
             try:
                 saved, _, undo_id = MarketingRepository(None, company_id).save_mapped_dataframe(df)
+            except marketing_repo.SaveConflictError as exc:
+                # 새 데이터는 들어갔고 일부 키만 다른 쓰기의 값으로 남았다 — 지운 기간을 되돌리면
+                # 그 쓰기의 행까지 지우므로 그대로 알린다. 교체 전 상태는 삭제 스냅샷으로 되돌릴 수 있다.
+                if pre_delete_rows:
+                    exc.undo_id = delete_undo_id
+                logger.error("엑셀 저장 겹침 — 교체 전 상태는 undo_id=%s (task=%s)", exc.undo_id, task_id)
+                raise
             except Exception:
                 if pre_delete_rows:
                     logger.exception(
@@ -919,36 +939,21 @@ def get_summary(
             if block is not None:
                 # 기여도 분해 — '평소 매출 매체' 목록(analysis.usual_revenue_media, 리포트 달까지)으로
                 # 매출 미수집 달을 가린다(A9). 계산은 코멘트·메일과 같은 함수 한 곳.
-                breakdown = analysis.breakdown(year, month, cy, cm)
-                if breakdown is not None:
-                    block.decomposition = Decomposition.from_breakdown(breakdown)
+                # 분석은 부가 정보라 실패해도 비교 블록·대시보드는 그대로 낸다(_isolated_analysis).
+                with _isolated_analysis(db, "기여도 분해", ctx.company_id):
+                    breakdown = analysis.breakdown(year, month, cy, cm)
+                    if breakdown is not None:
+                        block.decomposition = Decomposition.from_breakdown(breakdown)
             report_dict[key] = block
 
         # 평소 범위·계절 보정(기능 B) — 계정 전체만. 일별 이력 한 번 읽어 둘 다 계산한다.
         if is_feature_enabled(db, USUAL_RANGE_FLAG) and rows:
-            month_end = month_bounds(year, month)[1]
-            # 계정 합계를 믿을 수 있는 마지막 날 — 늦게 올라온 매체 앞에서 자르고, 지난달이
-            # "진행 중인 달"인지도 이 날로 가린다
-            data_end = account_data_end(db, ctx.company_id)
-            daily = query_daily_totals(db, ctx.company_id, month_end, data_end=data_end)
-            # 매출 미수집 달(B10) — ROAS 판정과 매출 계절 보정이 같이 쓴다
-            not_collected = query_revenue_not_collected_months(db, ctx.company_id, month_end)
-            report_dict["usual_range"] = [
-                MetricUsualRange.from_range(r)
-                for r in usual_ranges(daily, year, month, revenue_not_collected=not_collected)
-            ]
-            if report_dict["compare_mom"] is not None:
-                report_dict["compare_mom"].seasonal = [
-                    SeasonalOut.from_adjustment(metric, s)
-                    for metric, s in seasonal_adjustments(
-                        daily,
-                        (year, month),
-                        (mom_year, mom_month),
-                        # 매출 미수집 달은 매출 표본에서 뺀다 (B10)
-                        revenue_not_collected=not_collected,
-                        data_end=data_end,
-                    ).items()
-                ]
+            with _isolated_analysis(db, "평소 범위·계절 보정", ctx.company_id) as failed:
+                _attach_usual_range(db, ctx.company_id, year, month, mom_year, mom_month, report_dict)
+            if failed:
+                report_dict["usual_range"] = []
+                if report_dict["compare_mom"] is not None:
+                    report_dict["compare_mom"].seasonal = []
         return ReportResponse(**report_dict)
     except HTTPException:
         raise
@@ -956,6 +961,63 @@ def get_summary(
         raise server_error("리포트를 집계하지 못했습니다. 잠시 후 다시 시도해 주세요.", exc)
     finally:
         db.close()
+
+
+class _AnalysisFailure:
+    """_isolated_analysis 가 돌려주는 표시 — 블록 안에서 예외가 났으면 참."""
+
+    def __init__(self) -> None:
+        self.failed = False
+
+    def __bool__(self) -> bool:
+        return self.failed
+
+
+@contextmanager
+def _isolated_analysis(db: Session, what: str, company_id: int):
+    """분석(기능 A·B)은 대시보드의 부가 정보다 — 실패해도 KPI·기간 비교는 그대로 낸다.
+
+    예외는 로그로만 남기고 삼킨다. DB 오류였으면 세션을 되돌린다 — PostgreSQL 은 오류 난
+    트랜잭션의 다음 쿼리를 모두 거부해서, 그대로 두면 뒤따르는 조회까지 실패한다(이 경로는
+    읽기만 하므로 되돌려도 잃는 것이 없다).
+    """
+    outcome = _AnalysisFailure()
+    try:
+        yield outcome
+    except Exception as exc:
+        outcome.failed = True
+        logger.exception("%s 계산 실패 — 그 부분만 빼고 응답합니다 (company=%s)", what, company_id)
+        if isinstance(exc, SQLAlchemyError):
+            db.rollback()
+
+
+def _attach_usual_range(
+    db: Session, company_id: int, year: int, month: int, mom_year: int, mom_month: int, report_dict: dict
+) -> None:
+    """평소 범위(usual_range)와 전월 비교의 계절 보정(compare_mom.seasonal)을 report_dict 에 채운다."""
+    month_end = month_bounds(year, month)[1]
+    # 계정 합계를 믿을 수 있는 마지막 날 — 늦게 올라온 매체 앞에서 자르고, 지난달이
+    # "진행 중인 달"인지도 이 날로 가린다
+    data_end = account_data_end(db, company_id)
+    daily = query_daily_totals(db, company_id, month_end, data_end=data_end)
+    # 매출 미수집 달(B10) — ROAS 판정과 매출 계절 보정이 같이 쓴다
+    not_collected = query_revenue_not_collected_months(db, company_id, month_end)
+    report_dict["usual_range"] = [
+        MetricUsualRange.from_range(r)
+        for r in usual_ranges(daily, year, month, revenue_not_collected=not_collected)
+    ]
+    if report_dict["compare_mom"] is not None:
+        report_dict["compare_mom"].seasonal = [
+            SeasonalOut.from_adjustment(metric, s)
+            for metric, s in seasonal_adjustments(
+                daily,
+                (year, month),
+                (mom_year, mom_month),
+                # 매출 미수집 달은 매출 표본에서 뺀다 (B10)
+                revenue_not_collected=not_collected,
+                data_end=data_end,
+            ).items()
+        ]
 
 
 @router.post("/comment", dependencies=[Depends(require_ai_budget)])
@@ -1103,7 +1165,9 @@ async def preview_report(
         try:
             svc = MarketingService(MarketingRepository(db, ctx.company_id))
             conv_files, media_files = svc._classify(file_data)
-            return svc.process_and_analyze(conv_files, media_files)
+            # 미리보기도 DB 에 저장한다 — 사람이 기다리는 요청이라 다른 저장이 길면 짧게 기다리고 409
+            with _interactive_write(ctx.company_id):
+                return svc.process_and_analyze(conv_files, media_files)
         finally:
             db.close()
 
@@ -1118,11 +1182,16 @@ def undo_upload(undo_id: str, ctx: TenantContext = Depends(get_tenant_context)) 
     """CSV 업로드 되돌리기 — 이전 DB 상태로 복원 (자기 기업 스냅샷만)"""
     db = SessionLocal()
     try:
-        ok, msg = MarketingRepository(db, ctx.company_id).restore_undo(undo_id)
-        db.commit()
+        with _interactive_write(ctx.company_id):
+            ok, msg = MarketingRepository(db, ctx.company_id).restore_undo(undo_id)
+            db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=str(exc))
+        # 예외 문구(SQL·내부 경로)는 응답에 싣지 않는다 — 로그에만
+        raise server_error("되돌리지 못했습니다. 잠시 후 다시 시도해 주세요.", exc)
     finally:
         db.close()
     if not ok:
@@ -1222,8 +1291,14 @@ def _save_excel_sync(
     df, _, comments = _excel_to_df(content, period, filename)
     periods = _periods_in_df(df)
 
-    with _company_save_lock(company_id):
+    # 요청이 응답을 기다리는 동기 저장 — 앞선 저장이 오래 걸리면 409 로 돌려보낸다
+    with _interactive_write(company_id):
         deleted, delete_undo_id, pre_delete_rows = 0, "", []
+        try:
+            # 합칠 수 없는 같은 날짜·매체 행은 기간을 지우기 전에 거절한다(400)
+            marketing_repo.check_duplicate_keys(df)
+        except marketing_repo.DuplicateRowsError as exc:
+            raise server_error("저장하지 못했습니다.", exc)
         if replace:
             try:
                 deleted, delete_undo_id, pre_delete_rows = _delete_periods(
@@ -1234,6 +1309,13 @@ def _save_excel_sync(
 
         try:
             saved, _, _undo_id = MarketingRepository(None, company_id).save_mapped_dataframe(df)
+        except marketing_repo.SaveConflictError as exc:
+            # 새 데이터는 들어갔고 일부 키만 다른 쓰기의 값으로 남았다 — 되돌리지 않고 알린다(409).
+            # 교체 전 상태는 삭제 스냅샷으로 되돌릴 수 있다
+            if pre_delete_rows:
+                exc.undo_id = delete_undo_id
+            logger.error("엑셀 저장 겹침 — 교체 전 상태는 undo_id=%s", exc.undo_id)
+            raise server_error("일부 행을 저장하지 못했습니다.", exc)
         except Exception as exc:
             # 삭제는 이미 커밋됐다 — 되돌리지 않으면 해당 기간이 통째로 비어버린다.
             if pre_delete_rows:
@@ -1287,8 +1369,11 @@ def upsert_row(
         "apply": body.apply,
     }])
     try:
-        saved, _, _ = MarketingRepository(None, ctx.company_id).save_mapped_dataframe(df)
+        with _interactive_write(ctx.company_id):
+            saved, _, _ = MarketingRepository(None, ctx.company_id).save_mapped_dataframe(df)
         return {"saved": saved, "message": "저장되었습니다."}
+    except HTTPException:
+        raise
     except Exception as exc:
         raise server_error("저장하지 못했습니다. 잠시 후 다시 시도해 주세요.", exc)
 
@@ -1303,7 +1388,7 @@ def delete_row(
     from sqlalchemy import text as _text
     from app.core.database import engine as _engine
     try:
-        with _engine.begin() as conn:
+        with _interactive_write(ctx.company_id), _engine.begin() as conn:
             result = conn.execute(
                 _text(
                     "DELETE FROM marketing_data "

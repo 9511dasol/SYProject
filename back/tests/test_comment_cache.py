@@ -156,6 +156,19 @@ def test_lookup_failure_is_treated_as_a_miss(cache, monkeypatch):
     assert comment_cache.lookup(2026, 7, "어떤지문", company_id=1) is None
 
 
+def test_lookup_db_error_is_raised_not_treated_as_a_miss(cache, monkeypatch):
+    """DB 오류를 "없음"으로 읽으면 새 AI 코멘트를 받아 저장된(검토한) 코멘트를 덮어쓰고, 메일이면
+    검토 안 한 코멘트가 나간다 — 일시적인 DB 오류는 실패(재시도)로 둔다."""
+    monkeypatch.setattr(
+        "app.repositories.marketing_repo.MarketingRepository.get_comment_for_prompt",
+        lambda *a, **k: (_ for _ in ()).throw(
+            sa.exc.OperationalError("SELECT", {}, Exception("connection reset"))
+        ),
+    )
+    with pytest.raises(sa.exc.OperationalError):
+        comment_cache.lookup(2026, 7, "어떤지문", company_id=1)
+
+
 def test_save_failure_does_not_raise(cache, monkeypatch):
     """코멘트는 이미 만들어졌다 — 저장 실패로 사용자 요청을 깨뜨리면 토큰을 또 쓴다."""
     monkeypatch.setattr(

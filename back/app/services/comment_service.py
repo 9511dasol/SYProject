@@ -1,3 +1,4 @@
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -7,6 +8,8 @@ from app.services.analysis_service import PeriodComparison
 from app.services.insight.wording import TEMPLATE_HELPERS
 from app.services.llm.base import AbstractLLMClient
 from app.services.token_usage import TokenUsage
+
+logger = logging.getLogger(__name__)
 
 _TEMPLATE_DIR = Path(__file__).parent.parent / "templates"
 
@@ -36,10 +39,19 @@ class CommentService:
         )
 
     def build_prompt(self, comparison: PeriodComparison) -> str:
-        """AI 에 보낼 프롬프트. 호출부가 캐시 지문을 만드는 데도 쓴다."""
-        return self._env.get_template("prompts/monthly_report.j2").render(
-            c=comparison, **TEMPLATE_HELPERS
-        )
+        """AI 에 보낼 프롬프트. 호출부가 캐시 지문을 만드는 데도 쓴다.
+
+        기여도 분해(기능 A) 표를 그리다 실패하면 분해를 뺀 프롬프트(기능 A 이전과 같음)로
+        다시 그린다 — 부가 정보 하나 때문에 코멘트 생성 전체가 실패하지 않게.
+        """
+        template = self._env.get_template("prompts/monthly_report.j2")
+        try:
+            return template.render(c=comparison, **TEMPLATE_HELPERS)
+        except Exception:
+            if comparison.breakdown is None and comparison.yoy_breakdown is None:
+                raise
+            logger.exception("코멘트 프롬프트의 기여도 분해 표를 그리지 못했습니다 — 분해 없이 만듭니다.")
+            return template.render(c=comparison.without_breakdown(), **TEMPLATE_HELPERS)
 
     def generate_with_usage(self, comparison: PeriodComparison) -> CommentResult:
         """LLM 을 호출해 코멘트를 받는다. 캐시 판단은 호출부가 한다."""

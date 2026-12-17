@@ -18,6 +18,16 @@ logger = logging.getLogger(__name__)
 GENERIC_SERVER_ERROR = "서버 오류가 발생했습니다. 잠시 후 다시 시도해 주세요."
 
 
+class UserFacingError(Exception):
+    """사용자에게 문구를 그대로 보여 줘도 되는 예외 — 고칠 수 있거나(입력) 다시 하면 되는(겹침) 경우.
+
+    server_error() 와 전역 예외 처리기가 일반 500 대신 status_code 와 이 문구로 응답한다.
+    문구에 SQL·내부 경로를 담지 말 것.
+    """
+
+    status_code: int = status.HTTP_400_BAD_REQUEST
+
+
 def server_error(
     message: str,
     exc: BaseException | None = None,
@@ -29,6 +39,9 @@ def server_error(
     `raise server_error("저장하지 못했습니다.", exc)` 형태로 쓴다 — 반환된 예외를
     호출부에서 raise 해야 원래 예외의 traceback 이 `from` 체인으로 이어진다.
     """
+    if isinstance(exc, UserFacingError):
+        logger.warning("%s (%s)", message, exc)
+        return HTTPException(status_code=exc.status_code, detail=str(exc))
     if exc is not None:
         logger.error("%s", message, exc_info=exc)
     else:

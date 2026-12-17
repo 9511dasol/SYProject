@@ -1,15 +1,21 @@
 import logging
+import math
+import threading
 import uuid as _uuid
+import weakref
+from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy import func, extract, text
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 import pandas as pd
 
 from app.core.database import SessionLocal, engine
+from app.core.errors import UserFacingError
 from app.models.marketing_model import (
     MarketingData,
     MarketingPeriodMeta,
@@ -32,6 +38,98 @@ def _json_safe(value):
     if isinstance(value, Decimal):
         return float(value)
     return value
+
+
+# ── 기업별 쓰기 잠금 ─────────────────────────────────────────────────────────
+# _upsert 는 "읽기 → 스냅샷 → 삭제 → 삽입"을 여러 트랜잭션에 나눠 한다(Supabase 풀러의 커넥션
+# 리셋을 피하려고 삽입을 청크로 쪼갠다). 같은 기업의 쓰기 둘이 겹치면 둘 다 "기존 행 없음"을
+# 읽고 둘 다 삽입해 같은 날짜·매체 행이 두 개가 된다 — 합계가 두 배로 잡힌다. 그래서 같은
+# 기업의 마케팅 데이터 쓰기는 경로(CSV 업로드·미리보기·엑셀 저장·행 수정/삭제·되돌리기·기간
+# 삭제)와 상관없이 이 잠금 하나로 한 번에 하나씩 한다. 라우터가 "삭제 → 저장"을 한 덩어리로
+# 잡은 채 안에서 _upsert 를 다시 부르므로 같은 스레드는 재진입한다(RLock).
+#
+# 서버는 프로세스 1개라 이 잠금으로 충분하다. 잠금 밖의 쓰기(같은 코드를 쓰는 운영 스크립트)는
+# DB 유일 제약(uq_marketing_company_date_media)이 막는다 — 삽입은 이미 있는 키를 건너뛰고
+# (_insert_skip_existing), 건너뛴 행 값이 이번 저장과 다르면 SaveConflictError 로 알린다.
+# 단, 배포 중 잠시 같이 떠 있는 **옛 서버 코드**는 이 장치가 없다 — 그쪽 저장이 제약에 걸리면
+# 옛 복구 로직이 겹친 키를 지우고 자기 스냅샷을 되돌린다. 그 짧은 창은 막지 못한다(중복은 안 생긴다).
+#
+# 기다리는 시간에는 끝이 있다 — 긴 엑셀 교체 뒤에 쌓인 요청이 스레드·DB 커넥션을 끝없이 붙잡지
+# 않도록. 넘기면 CompanyBusyError (main 의 예외 처리기가 409 "잠시 후 다시"로 돌려준다).
+WRITE_LOCK_WAIT_SECONDS = 600.0  # 백그라운드 저장·업로드 — 큰 엑셀 교체가 끝나기를 기다린다
+INTERACTIVE_WAIT_SECONDS = 20.0  # 화면에서 기다리는 요청(행 수정·되돌리기·미리보기 등)
+
+
+class CompanyBusyError(UserFacingError, RuntimeError):
+    """같은 기업의 다른 저장이 끝나지 않아 기다리다 포기했다."""
+
+    status_code = 409
+
+    def __init__(self, company_id: int) -> None:
+        super().__init__("같은 계정의 다른 저장이 진행 중입니다. 잠시 후 다시 시도해 주세요.")
+        self.company_id = company_id
+
+
+class SaveConflictError(UserFacingError, RuntimeError):
+    """잠금 밖의 다른 쓰기와 겹쳐 일부 행이 그쪽 값으로 남았다(중복도, 남의 행 삭제도 없다)."""
+
+    status_code = 409
+
+    def __init__(self, keys: list[tuple]) -> None:
+        super().__init__(
+            f"다른 저장과 겹쳐 {len(keys)}개 행이 반영되지 않았습니다. 다시 저장해 주세요."
+        )
+        self.keys = keys
+        self.undo_id = ""  # 이 저장이 덮어쓴 기존 값의 되돌리기 id(있으면)
+
+
+class DuplicateRowsError(UserFacingError, ValueError):
+    """한 파일 안에 같은 날짜·매체 행이 여러 개라 하나로 합칠 수 없다."""
+
+    status_code = 400
+
+
+class CompanyWriteLock:
+    """같은 기업의 마케팅 데이터 쓰기를 한 번에 하나씩 하게 하는 잠금 — 같은 스레드는 재진입."""
+
+    def __init__(self, company_id: int) -> None:
+        self.company_id = company_id
+        self._lock = threading.RLock()
+
+    def acquire(self, timeout: float = WRITE_LOCK_WAIT_SECONDS) -> None:
+        if not self._lock.acquire(timeout=timeout):
+            raise CompanyBusyError(self.company_id)
+
+    def release(self) -> None:
+        self._lock.release()
+
+    @contextmanager
+    def hold(self, timeout: float = WRITE_LOCK_WAIT_SECONDS):
+        self.acquire(timeout)
+        try:
+            yield self
+        finally:
+            self.release()
+
+    def __enter__(self) -> "CompanyWriteLock":
+        self.acquire()
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.release()
+
+
+_write_locks: dict[int, CompanyWriteLock] = {}
+_write_locks_guard = threading.Lock()
+
+
+def company_write_lock(company_id: int) -> CompanyWriteLock:
+    """기업별 쓰기 잠금(기업마다 하나). `with company_write_lock(cid):` 로 쓴다."""
+    with _write_locks_guard:
+        lock = _write_locks.get(company_id)
+        if lock is None:
+            lock = _write_locks[company_id] = CompanyWriteLock(company_id)
+        return lock
 
 
 def _save_undo_snapshot(undo_id: str, rows: list[dict], company_id: int) -> None:
@@ -74,15 +172,115 @@ def _pop_undo_snapshot(undo_id: str, company_id: int) -> list[dict] | None:
     stop=stop_after_attempt(3),
     wait=wait_exponential(multiplier=1, min=1, max=10),
 )
-def _insert_chunk(df_chunk: pd.DataFrame) -> None:
+def _insert_chunk(df_chunk: pd.DataFrame) -> int:
     with engine.begin() as conn:
-        df_chunk.to_sql("marketing_data", con=conn, if_exists="append", index=False, method="multi")
+        method = _insert_skip_existing if _has_unique_key(conn) else "multi"
+        inserted = df_chunk.to_sql(
+            "marketing_data", con=conn, if_exists="append", index=False, method=method
+        )
+    return len(df_chunk) if inserted is None else int(inserted)
+
+
+_UNIQUE_KEY = ("company_id", "report_date", "campaign_type")
+_UNIQUE_NAME = "uq_marketing_company_date_media"
+_unique_key_seen: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()  # engine → True
+
+
+def _has_unique_key(conn) -> bool:
+    """marketing_data 에 (기업, 날짜, 매체) 유일 제약이 있는지 — DB 마다 한 번만 본다.
+
+    ON CONFLICT 는 맞는 유일 제약이 없으면 DB 가 문장 자체를 거부한다. 마이그레이션 0021 이 아직
+    안 된 DB(로컬·스크립트·되돌린 DB)에서 저장이 "기존 행 삭제 → 삽입 실패"로 데이터를 잃지
+    않게, 제약이 없으면 예전처럼 그냥 삽입한다. 제약이 있다는 답만 기억한다(나중에 생길 수 있다).
+    """
+    if _unique_key_seen.get(conn.engine):
+        return True
+    inspector = sa_inspect(conn)
+    found = any(
+        c.get("name") == _UNIQUE_NAME or tuple(c.get("column_names") or ()) == _UNIQUE_KEY
+        for c in inspector.get_unique_constraints("marketing_data")
+    ) or any(
+        i.get("unique") and tuple(i.get("column_names") or ()) == _UNIQUE_KEY
+        for i in inspector.get_indexes("marketing_data")
+    )
+    if found:
+        _unique_key_seen[conn.engine] = True
+    return found
+
+
+def _insert_skip_existing(table, conn, keys, data_iter) -> int:
+    """pandas to_sql 삽입 — 이미 있는 (기업, 날짜, 매체) 키는 건너뛴다(ON CONFLICT DO NOTHING).
+
+    저장은 잠금 안에서 그 키를 먼저 지우므로 평소에는 건너뛸 행이 없다. 건너뛰는 것은
+    - 커밋은 됐는데 응답을 못 받아 청크를 재시도한 경우(@retry) — 같은 행이 이미 들어가 있다
+    - 잠금 밖의 다른 쓰기가 끼어든 경우 — 그쪽 행을 지우지 않고 남긴다
+    예외로 저장 전체를 되돌리면(_rewrite_rows) 이미 들어간 행이나 남의 행까지 지우게 되므로
+    여기서는 건너뛰기만 하고, 값이 다른지는 저장이 끝난 뒤 _check_skipped_rows 가 본다.
+    """
+    rows = [dict(zip(keys, row)) for row in data_iter]
+    if not rows:
+        return 0
+    dialect = conn.dialect.name
+    if dialect == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert as dialect_insert
+    elif dialect == "sqlite":
+        from sqlalchemy.dialects.sqlite import insert as dialect_insert
+    else:  # pragma: no cover — 운영은 PostgreSQL, 테스트는 SQLite
+        return conn.execute(table.table.insert(), rows).rowcount
+    stmt = dialect_insert(table.table).values(rows).on_conflict_do_nothing(
+        index_elements=list(_UNIQUE_KEY)
+    )
+    inserted = conn.execute(stmt).rowcount
+    if inserted is not None and 0 <= inserted < len(rows):
+        logger.warning("이미 있는 날짜·매체 행 %d개를 건너뛰었습니다", len(rows) - inserted)
+    return inserted
 
 
 def _insert_in_chunks(db_df: pd.DataFrame, chunk_size: int = _INSERT_CHUNK_SIZE) -> None:
-    """대량 INSERT를 작은 트랜잭션으로 나눠 커넥션 리셋(WinError 10054) 위험을 줄인다."""
+    """대량 INSERT를 작은 트랜잭션으로 나눠 커넥션 리셋(WinError 10054) 위험을 줄인다.
+
+    건너뛴 행(이미 있던 키)이 있으면 저장하려던 값과 DB 값을 맞춰 본다 — 재시도로 이미 들어간
+    같은 행이면 그대로 두고, 다른 쓰기의 값이 남았으면 SaveConflictError. 이 확인은 삽입이 다 끝난
+    뒤라 저장 실패 복구(_rewrite_rows)를 부르지 않는다 — 남의 행을 지우지 않는다.
+    """
+    inserted = 0
     for start in range(0, len(db_df), chunk_size):
-        _insert_chunk(db_df.iloc[start : start + chunk_size])
+        inserted += _insert_chunk(db_df.iloc[start : start + chunk_size])
+    if inserted < len(db_df):
+        _check_skipped_rows(db_df)
+
+
+def _same_value(a, b) -> bool:
+    a = None if a is None or (isinstance(a, float) and math.isnan(a)) else float(a)
+    b = None if b is None or (isinstance(b, float) and math.isnan(b)) else float(b)
+    if a is None or b is None:
+        return (a or 0.0) == (b or 0.0)
+    return math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-6)
+
+
+def _check_skipped_rows(db_df: pd.DataFrame) -> None:
+    company_id = int(db_df["company_id"].iloc[0])
+    cols = [c for c in _SUM_COLUMNS if c in db_df.columns]
+    with engine.begin() as conn:
+        stored = {
+            (str(r.report_date), r.campaign_type): r._mapping
+            for r in conn.execute(
+                text(
+                    f"SELECT report_date, campaign_type, {', '.join(cols)} FROM marketing_data "
+                    "WHERE company_id = :cid AND report_date BETWEEN :lo AND :hi"
+                ),
+                {"cid": company_id, "lo": min(db_df["report_date"]), "hi": max(db_df["report_date"])},
+            )
+        }
+    conflicts = []
+    for row in db_df.itertuples(index=False):
+        key = (str(row.report_date), row.campaign_type)
+        have = stored.get(key)
+        if have is None or not all(_same_value(getattr(row, c), have[c]) for c in cols):
+            conflicts.append(key)
+    if conflicts:
+        logger.error("다른 쓰기와 겹쳐 반영되지 않은 행 (company=%s): %s", company_id, conflicts[:20])
+        raise SaveConflictError(conflicts)
 
 
 def _delete_combo(conn, report_date, campaign_type, company_id: int) -> None:
@@ -95,6 +293,77 @@ def _delete_combo(conn, report_date, campaign_type, company_id: int) -> None:
         ),
         {"d": report_date, "c": campaign_type, "cid": company_id},
     )
+
+
+_KEY_COLUMNS = ["report_date", "campaign_type"]
+_SUM_COLUMNS = (
+    "impressions", "clicks", "cost", "conversions",
+    "conversion_revenue", "signup", "purchase", "apply",
+)  # fmt: skip
+
+
+def _details(df: pd.DataFrame) -> pd.Series:
+    total = pd.Series(0.0, index=df.index)
+    for c in ("signup", "purchase", "apply"):
+        if c in df.columns:
+            total = total + pd.to_numeric(df[c], errors="coerce").fillna(0)
+    return total
+
+
+def check_duplicate_keys(df: pd.DataFrame) -> None:
+    """저장 전에 같은 날짜·매체 행을 한 행으로 만들 수 있는지만 본다(못 하면 DuplicateRowsError).
+
+    엑셀 교체 저장은 기간을 먼저 지우고 저장한다 — 지운 뒤에 거절되면 되돌리기에 기댈 수밖에 없으니
+    지우기 전에 부른다.
+    """
+    if not set(_KEY_COLUMNS) <= set(df.columns):
+        return  # 키 열이 없으면 볼 것이 없다 — 저장 단계가 형식 오류를 알린다
+    probe = df.copy()
+    probe["report_date"] = pd.to_datetime(probe["report_date"]).dt.date
+    _collapse_duplicate_keys(probe)
+
+
+def _collapse_duplicate_keys(df: pd.DataFrame) -> pd.DataFrame:
+    """같은 (날짜, 매체) 행이 여러 개면 한 행으로 만든다 — DB 는 기업·날짜·매체당 한 행(유일 제약).
+
+    예전에는 그대로 여러 행으로 넣었고 화면·리포트는 그 행들을 더했다. 같은 숫자를 유지하려고
+    - 값이 완전히 같은 행들은 한 행만 남긴다(같은 줄을 두 번 넣은 사본)
+    - 값이 다르면 숫자 열을 더한다 — 단 총 전환수 규칙(세부 전환 합, 세부가 0 이면 전환수)이
+      행마다 적용된 뒤 합해지던 것이라, 세부가 있는 행과 전환수만 있는 행이 섞이면 더한 한 행으로는
+      같은 총 전환수가 나오지 않는다. 그때는 추측하지 않고 DuplicateRowsError 로 알린다.
+    업로드 출처 표시(_has_media/_has_conv)는 하나라도 있으면 있는 것으로 본다.
+    """
+    if df.empty or not df.duplicated(_KEY_COLUMNS).any():
+        return df
+    value_cols = [c for c in _SUM_COLUMNS if c in df.columns]
+    # 1) 완전히 같은 사본 제거
+    df = df.drop_duplicates(_KEY_COLUMNS + value_cols)
+    dup = df.duplicated(_KEY_COLUMNS, keep=False)
+    if not dup.any():
+        return df
+    # 2) 총 전환수 규칙이 섞이는 키는 합칠 수 없다
+    has_details = _details(df) != 0
+    mixed = (
+        df[dup].assign(_d=has_details[dup]).groupby(_KEY_COLUMNS, dropna=False)["_d"].nunique() > 1
+    )
+    if mixed.any():
+        keys = [f"{d} {m}" for d, m in mixed[mixed].index[:5]]
+        raise DuplicateRowsError(
+            "같은 날짜·매체 행이 여러 개인데 세부 전환(회원가입·구매·신청)이 있는 행과 없는 행이 섞여 "
+            f"하나로 합칠 수 없습니다: {', '.join(keys)} — 파일에서 한 행으로 정리해 다시 올려 주세요."
+        )
+    agg = {}
+    for col in df.columns:
+        if col in _KEY_COLUMNS:
+            continue
+        if col in _SUM_COLUMNS:
+            agg[col] = "sum"
+        elif col in ("_has_media", "_has_conv"):
+            agg[col] = "max"
+        else:
+            agg[col] = "first"
+    logger.warning("같은 날짜·매체 행 %d개를 합쳐 저장합니다", int(df.duplicated(_KEY_COLUMNS).sum()))
+    return df.groupby(_KEY_COLUMNS, as_index=False, sort=False, dropna=False).agg(agg)
 
 
 def _rewrite_rows(
@@ -113,6 +382,9 @@ def _rewrite_rows(
     if rows:
         df = pd.DataFrame(rows)
         df["report_date"] = pd.to_datetime(df["report_date"]).dt.date
+        # 유일 제약 전에 뜬 스냅샷에는 같은 키 행이 둘 있을 수 있다 — 업로드와 같은 규칙으로
+        # 화면이 보여 주던 숫자 그대로 한 행으로 만든다
+        df = _collapse_duplicate_keys(df)
 
     combos = clear_combos
     if combos is None:
@@ -152,7 +424,8 @@ def _model_to_snapshot(row: MarketingData) -> dict:
 
 def restore_rows(rows: list[dict], *, company_id: int) -> int:
     """스냅샷 행을 DB 에 되돌린다 — 삭제가 이미 커밋된 뒤 실패했을 때 쓰는 진입점."""
-    return _rewrite_rows(rows, company_id=company_id)
+    with company_write_lock(company_id):
+        return _rewrite_rows(rows, company_id=company_id)
 
 
 class MarketingRepository:
@@ -244,6 +517,10 @@ class MarketingRepository:
     _CONV_FIELDS = ("conversions", "conversion_revenue", "signup", "purchase", "apply")
 
     def _upsert(self, db_df: pd.DataFrame) -> tuple[int, dict, str]:
+        with company_write_lock(self.company_id):
+            return self._upsert_locked(db_df)
+
+    def _upsert_locked(self, db_df: pd.DataFrame) -> tuple[int, dict, str]:
         """(report_date, campaign_type) 기준 UPSERT.
         삭제된 행을 undo_snapshots 테이블에 보관, (삽입 수, diff, undo_id) 반환.
 
@@ -259,6 +536,7 @@ class MarketingRepository:
         스냅샷으로 되돌린다. INSERT 를 작은 트랜잭션으로 쪼개는 것은 Supabase
         풀러의 커넥션 리셋을 피하려는 의도라 그대로 둔다.
         """
+        db_df = _collapse_duplicate_keys(db_df)
         has_authority_cols = "_has_media" in db_df.columns and "_has_conv" in db_df.columns
         combos = db_df[["report_date", "campaign_type"]].drop_duplicates()
         diff: dict[str, dict[str, list[str]]] = {}
@@ -330,6 +608,12 @@ class MarketingRepository:
             db_df = db_df.copy()
             db_df["company_id"] = self.company_id
             _insert_in_chunks(db_df)
+        except SaveConflictError as exc:
+            # 삽입은 끝났고 일부 키만 다른 쓰기의 값으로 남았다 — 되돌리면(_rewrite_rows) 그 쓰기의
+            # 행까지 지우므로 그대로 두고 알린다(중복은 없다). 덮어쓴 기존 값은 undo_id 로 되돌릴 수 있다.
+            exc.undo_id = undo_id
+            logger.error("저장 겹침 — 덮어쓴 기존 값은 undo_id=%s 로 되돌릴 수 있습니다.", undo_id)
+            raise
         except Exception:
             logger.exception("업서트 실패 — 스냅샷(undo_id=%s)으로 복구를 시도합니다.", undo_id)
             try:
@@ -346,6 +630,10 @@ class MarketingRepository:
     # ── 되돌리기 ──────────────────────────────────────────────────────────────
 
     def restore_undo(self, undo_id: str) -> tuple[bool, str]:
+        with company_write_lock(self.company_id):
+            return self._restore_undo_locked(undo_id)
+
+    def _restore_undo_locked(self, undo_id: str) -> tuple[bool, str]:
         saved_rows = _pop_undo_snapshot(undo_id, self.company_id)
         if saved_rows is None:
             return False, "되돌릴 수 없습니다. 시간이 초과되었거나 이미 되돌렸습니다."
@@ -356,7 +644,15 @@ class MarketingRepository:
             # 아무 일도 하지 않고 성공했다고 보고하고 있었다.
             return False, "되돌릴 이전 데이터가 없습니다. (이 기간에 처음 저장된 업로드입니다.)"
 
-        restored = _rewrite_rows(saved_rows, company_id=self.company_id)
+        try:
+            restored = _rewrite_rows(saved_rows, company_id=self.company_id)
+        except Exception:
+            # 스냅샷은 이미 꺼내 지웠다 — 다시 넣어 두지 않으면 "다시 시도"가 "이미 되돌렸습니다"가 된다
+            try:
+                _save_undo_snapshot(undo_id, saved_rows, self.company_id)
+            except Exception:
+                logger.exception("되돌리기 실패 후 스냅샷 재보관도 실패 (undo_id=%s)", undo_id)
+            raise
         return True, f"이전 상태로 되돌렸습니다. ({restored}개 행 복원)"
 
     # ── 조회 ──────────────────────────────────────────────────────────────────

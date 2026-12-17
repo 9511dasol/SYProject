@@ -11,7 +11,12 @@ from sqlalchemy.orm import Session
 
 from app.core.security import get_db
 from app.core.tenant import TenantContext, get_admin_tenant_context
-from app.repositories.marketing_repo import MarketingRepository
+from app.repositories.marketing_repo import (
+    INTERACTIVE_WAIT_SECONDS,
+    CompanyBusyError,
+    MarketingRepository,
+    company_write_lock,
+)
 from app.schemas.admin_period_schema import (
     BUDGET_MEDIA,
     MediaBudgetsResponse,
@@ -101,8 +106,16 @@ def delete_period(
     """해당 연월의 데이터 행·코멘트·엑셀 원본을 모두 삭제한다 (되돌릴 수 없음)."""
     repo = MarketingRepository(db, ctx.company_id)
     try:
-        result = repo.delete_period(year, month)
-        db.commit()
+        # 삭제와 커밋을 같은 잠금 안에서 — 커밋 전에 놓으면 그 사이 저장이 지울 행을 다시 읽는다
+        with company_write_lock(ctx.company_id).hold(INTERACTIVE_WAIT_SECONDS):
+            result = repo.delete_period(year, month)
+            db.commit()
+    except CompanyBusyError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="같은 계정의 다른 저장이 진행 중입니다. 잠시 후 다시 시도해 주세요.",
+        ) from exc
     except Exception as exc:
         db.rollback()
         logger.exception("기간 삭제 실패: %d-%02d", year, month)

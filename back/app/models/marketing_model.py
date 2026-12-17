@@ -44,6 +44,11 @@ class MarketingData(Base):
     __table_args__ = (
         # 월별 조회·집계(in_month)가 전부 기업 범위 안에서 날짜를 거른다.
         Index("ix_marketing_company_date", "company_id", "report_date"),
+        # 기업·날짜·매체당 한 행 — 모든 저장이 이 단위로 덮어쓴다. 저장 둘이 겹쳐 같은 행이
+        # 두 개 생기면 합계가 부풀므로 DB 가 마지막으로 막는다(마이그레이션 0021).
+        UniqueConstraint(
+            "company_id", "report_date", "campaign_type", name="uq_marketing_company_date_media"
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True, index=True)

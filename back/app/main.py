@@ -16,7 +16,7 @@ from app.core.clock import local_today
 from app.core.bff_auth import bff_secret_required, has_valid_bff_secret
 from app.core import chunked_upload
 from app.core.database import SessionLocal
-from app.core.errors import GENERIC_SERVER_ERROR
+from app.core.errors import GENERIC_SERVER_ERROR, UserFacingError
 from app.core.logging_config import configure_logging
 from app.core.migrations import schema_state, upgrade_to_head
 from app.core.rate_limit import limiter
@@ -464,6 +464,9 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
     이게 없으면 각 라우터가 제각각 `detail=f"...: {exc}"` 로 원본 메시지를 노출하거나
     (정보 노출), 아무도 잡지 않아 어떤 요청이 왜 깨졌는지 로그에 남지 않았다.
     """
+    if isinstance(exc, UserFacingError):
+        logger.warning("%s %s → %d: %s", request.method, request.url.path, exc.status_code, exc)
+        return JSONResponse({"detail": str(exc)}, status_code=exc.status_code)
     logger.exception("처리되지 않은 예외: %s %s", request.method, request.url.path)
     return JSONResponse({"detail": GENERIC_SERVER_ERROR}, status_code=500)
 
