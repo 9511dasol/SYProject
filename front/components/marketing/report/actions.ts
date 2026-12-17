@@ -91,7 +91,12 @@ const won = (v: number) => `${Math.round(v).toLocaleString('ko-KR')}원`;
  *
  * 같은 하락이라도 매출에 준 영향은 매체 규모에 따라 천차만별이라, 비율만 보고는 어느
  * 제안부터 볼지 정할 수 없다. 금액은 요약 탭 "매출이 왜 변했나" 카드와 같은 분해 결과다.
- * 분해가 없거나(전월 데이터 없음) 그 요인 칸이 없으면 빈 문자열.
+ *
+ * 그 요인이 매출을 **끌어내린** 달에만 붙인다. 경고는 "문제가 있다"는 말인데, 기여액은
+ * 전월 대비 "변화"라 같은 요인이 오히려 매출을 올린 달도 있다 — CPC 가 올랐어도 노출 단가는
+ * 나아졌거나, CTR 이 계정 평균의 절반 이하여도 전월보다는 좋아진 경우다. 그때 "매출 영향
+ * +1,692만 원"을 경고 옆에 두면 경고와 반대로 읽힌다(2026-12-18 개발 DB 6월 화면).
+ * 분해가 없거나(전월 데이터 없음), 그 요인 칸이 없거나, 끌어내리지 않았으면 빈 문자열.
  */
 function impact(
   d: Decomposition | null | undefined,
@@ -102,7 +107,10 @@ function impact(
   if (!d) return '';
   const amount = factorContribution(d, factor, media);
   if (amount === null) return '';
-  return ` · ${TARGET_NAMES[d.target]} 영향 ${amountText(amount, d.target)} (${factorLabel} 요인)`;
+  // 반올림 뒤 "0원"·"+…" 이면 붙이지 않는다 — 화면에 보이는 값으로 판단한다
+  const text = amountText(amount, d.target);
+  if (!text.startsWith('-')) return '';
+  return ` · ${TARGET_NAMES[d.target]} 영향 ${text} (${factorLabel} 요인)`;
 }
 
 function convRate(s: MediaSummary): number {

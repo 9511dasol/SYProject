@@ -10,7 +10,7 @@ import { mediaLabel } from '@/lib/marketingMeta';
 import type { ComparePeriod, Decomposition, DecompositionCell } from '@/types/marketing';
 import {
   BREAKDOWN_VIEWS,
-  FACTOR_SHORTCUTS,
+  factorShortcuts,
   TARGET_NAMES,
   amountText,
   cellName,
@@ -243,7 +243,7 @@ function FactorList({
  */
 function FactorDetail({ cell }: { cell: DecompositionCell }) {
   const st = cell.change_start;
-  const shortcuts = FACTOR_SHORTCUTS[cell.factor] ?? [];
+  const shortcuts = factorShortcuts(cell);
   const [copied, setCopied] = useState(false);
   if (!st && shortcuts.length === 0) return null;
 

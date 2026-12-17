@@ -227,19 +227,40 @@ export function mediaFactorTable(d: Decomposition): {
 export interface Shortcut {
   href: string;
   label: string;
+  /** 이 매체에만 잇는다(DB 매체 키). 비우면 모든 매체 */
+  media?: readonly string[];
 }
+
+/**
+ * 키워드 순위 모니터링이 다루는 매체 — 네이버 검색광고 키워드 보고서·API 의 평균 노출
+ * 순위만 쌓기 때문에(services/rank), 키워드 입찰로 순위가 갈리는 네이버 상품만 해당한다.
+ * 브랜드검색(네이버BS)은 자리가 고정이라 순위가 없고, 구글·카카오·DA 는 순위를 모으지 않는다.
+ */
+export const RANK_MONITOR_MEDIA = ['네이버SA', '네이버PSA'] as const;
 
 /**
  * 요인이 곧 담당 업무라, 같은 서비스 안에서 바로 손볼 화면으로 잇는다(기획 3-2 표).
  * 노출 단가가 끌어내렸으면 순위가 밀렸는지, 클릭률이면 소재가 힘을 잃었는지를 본다.
+ * 매체를 가리는 바로가기는 factorShortcuts 로 읽는다 — 이 표를 직접 읽지 않는다.
  */
 export const FACTOR_SHORTCUTS: Partial<Record<DecompositionFactor, Shortcut[]>> = {
-  imp_per_cost: [{ href: '/rank-monitor', label: '순위 모니터링' }],
+  imp_per_cost: [{ href: '/rank-monitor', label: '순위 모니터링', media: RANK_MONITOR_MEDIA }],
   ctr: [
     { href: '/image-filter', label: '이미지 정제' },
     { href: '/heading-suggest', label: '헤딩 문구 추천' },
   ],
 };
+
+/**
+ * 요인 칸 하나에 붙일 바로가기 — 그 요인이 끌어내린 칸에, 그 매체에서 실제로 쓸 수 있는 화면만.
+ * "받쳐 준 요인"(매출을 올린 칸)에 "순위 모니터링"을 달면 나아진 요인을 문제처럼 읽게 된다.
+ */
+export function factorShortcuts(cell: Pick<DecompositionCell, 'factor' | 'media' | 'amount'>): Shortcut[] {
+  if (!(cell.amount < 0)) return [];
+  return (FACTOR_SHORTCUTS[cell.factor] ?? []).filter(
+    (s) => !s.media || s.media.includes(cell.media),
+  );
+}
 
 /** 요인 하나의 기여액 합 — media 를 주면 그 매체만. 칸이 없으면 null */
 export function factorContribution(
