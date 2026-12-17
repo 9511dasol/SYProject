@@ -25,6 +25,7 @@ from app.schemas.rank_monitor_schema import (
     BidEstimateResponse,
     BidRowOut,
     CollectResponse,
+    AutoToleranceRule,
     CollectStatus,
     KeywordInsightResponse,
     PerformanceOut,
@@ -54,7 +55,11 @@ from app.services.rank.report_parser import (
     normalize_keyword,
     parse_rank_report,
 )
+from app.services.insight.baseline import AUTO_TOLERANCE_MAX, AUTO_TOLERANCE_MIN
 from app.services.rank_monitor_service import (
+    AUTO_FALLBACK_TOLERANCE,
+    AUTO_TOLERANCE_MIN_RECORDS,
+    AUTO_TOLERANCE_WINDOW,
     LIST_HISTORY_RECORDS,
     PerformanceSummary,
     effective_tolerance,
@@ -117,6 +122,7 @@ def _to_watch_out(
         tolerance_mode=watch.tolerance_mode,
         effective_tolerance=effective_tolerance(watch, recent_desc),
         tolerance_records=len(ranked_history(recent_desc)),
+        tolerance_auto_ready=len(ranked_history(recent_desc)) >= AUTO_TOLERANCE_MIN_RECORDS,
         breaches_required=watch.breaches_required,
         cooldown_hours=watch.cooldown_hours,
         alert_on_no_impression=watch.alert_on_no_impression,
@@ -262,6 +268,13 @@ def list_watches(
     return WatchListResponse(
         items=[_to_watch_out(w, latest.get(w.id), recent.get(w.id, [])) for w in watches],
         total=len(watches),
+        auto_tolerance=AutoToleranceRule(
+            window=AUTO_TOLERANCE_WINDOW,
+            min_records=AUTO_TOLERANCE_MIN_RECORDS,
+            fallback=AUTO_FALLBACK_TOLERANCE,
+            min=AUTO_TOLERANCE_MIN,
+            max=AUTO_TOLERANCE_MAX,
+        ),
     )
 
 

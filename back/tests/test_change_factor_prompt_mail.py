@@ -226,3 +226,14 @@ def test_change_start_reaches_prompt_and_mail_with_same_text(breakdown):
     assert f"| {text} |" in _prompt(c)
     assert text in _mail(c)
     assert "날짜 전후를 찾아보세요" in _mail(c)
+
+
+def test_amounts_round_half_up_like_the_screen():
+    """화면(decomposition.ts)은 Math.round — .5 는 위로. 파이썬 round 는 짝수 쪽(2.5 → 2)이라 1원 갈렸다."""
+    assert amount_text(2.5, Target.REVENUE) == "+3원"
+    assert amount_text(-2.5, Target.REVENUE) == "-2원"  # Math.round(-2.5) == -2
+    assert amount_text(1_120_000.5, Target.REVENUE) == "+1,120,001원"
+    assert amount_text(0.25, Target.CONVERSIONS) == "+0.3건"
+    assert total_text(88_999_999.5, Target.REVENUE) == "89,000,000원"
+    assert total_text(12.25, Target.CONVERSIONS) == "12.3건"  # 화면 toLocaleString 과 같게
+    assert total_text(740.0, Target.CONVERSIONS) == "740건"

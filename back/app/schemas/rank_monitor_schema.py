@@ -118,6 +118,8 @@ class WatchOut(BaseModel):
     # 자동 허용 오차를 잰 순위 기록 수 (최근 30건 중 순위가 있는 날). 14건 미만이면 자동을
     # 골라도 0.5로 동작한다 — 화면이 "기록이 쌓이면 자동으로 전환됩니다"로 안내한다.
     tolerance_records: int = 0
+    # 자동 모드가 실제로 최근 순위 변동폭을 쓰는지(기록이 충분한지). False 면 대기값으로 판정한다.
+    tolerance_auto_ready: bool = False
     breaches_required: int
     cooldown_hours: int
     alert_on_no_impression: bool
@@ -143,9 +145,20 @@ class WatchOut(BaseModel):
     trend: list[RankPoint]
 
 
+class AutoToleranceRule(BaseModel):
+    """자동 허용 오차 규칙 — 화면 안내 문구가 서버 상수를 그대로 쓰게 함께 내려 준다."""
+
+    window: int  # 최근 몇 건의 순위로 재는지
+    min_records: int  # 순위 기록이 이보다 적으면 fallback 으로 판정
+    fallback: float
+    min: float  # 자동값 하한·상한
+    max: float
+
+
 class WatchListResponse(BaseModel):
     items: list[WatchOut]
     total: int
+    auto_tolerance: AutoToleranceRule
 
 
 class WatchHistoryResponse(BaseModel):

@@ -63,6 +63,7 @@ from app.services.llm import build_llm
 from app.services.mail import MailSendError, build_mail_sender, mail_config_error
 from app.services.marketing_service import FileEntry, MarketingService
 from app.services.usual_range_service import (
+    account_data_end,
     query_daily_totals,
     query_revenue_not_collected_months,
     seasonal_adjustments,
@@ -916,7 +917,7 @@ def get_summary(
         for key, (cy, cm) in (("compare_mom", (mom_year, mom_month)), ("compare_yoy", (year - 1, month))):
             block = _compare_period(repo, cy, cm)
             if block is not None:
-                # 기여도 분해 — '평소 매출 매체' 목록(analysis.usual_revenue_media)으로
+                # 기여도 분해 — '평소 매출 매체' 목록(analysis.usual_revenue_media, 리포트 달까지)으로
                 # 매출 미수집 달을 가린다(A9). 계산은 코멘트·메일과 같은 함수 한 곳.
                 breakdown = analysis.breakdown(year, month, cy, cm)
                 if breakdown is not None:
@@ -926,7 +927,10 @@ def get_summary(
         # 평소 범위·계절 보정(기능 B) — 계정 전체만. 일별 이력 한 번 읽어 둘 다 계산한다.
         if is_feature_enabled(db, USUAL_RANGE_FLAG) and rows:
             month_end = month_bounds(year, month)[1]
-            daily = query_daily_totals(db, ctx.company_id, month_end)
+            # 계정 합계를 믿을 수 있는 마지막 날 — 늦게 올라온 매체 앞에서 자르고, 지난달이
+            # "진행 중인 달"인지도 이 날로 가린다
+            data_end = account_data_end(db, ctx.company_id)
+            daily = query_daily_totals(db, ctx.company_id, month_end, data_end=data_end)
             # 매출 미수집 달(B10) — ROAS 판정과 매출 계절 보정이 같이 쓴다
             not_collected = query_revenue_not_collected_months(db, ctx.company_id, month_end)
             report_dict["usual_range"] = [
@@ -942,6 +946,7 @@ def get_summary(
                         (mom_year, mom_month),
                         # 매출 미수집 달은 매출 표본에서 뺀다 (B10)
                         revenue_not_collected=not_collected,
+                        data_end=data_end,
                     ).items()
                 ]
         return ReportResponse(**report_dict)

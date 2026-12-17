@@ -1991,6 +1991,22 @@ export interface components {
             target_type: string;
         };
         /**
+         * AutoToleranceRule
+         * @description 자동 허용 오차 규칙 — 화면 안내 문구가 서버 상수를 그대로 쓰게 함께 내려 준다.
+         */
+        AutoToleranceRule: {
+            /** Fallback */
+            fallback: number;
+            /** Max */
+            max: number;
+            /** Min */
+            min: number;
+            /** Min Records */
+            min_records: number;
+            /** Window */
+            window: number;
+        };
+        /**
          * BackgroundStyle
          * @description 선택 화면에 뿌릴 스타일 목록 한 줄 (서버가 단일 출처).
          */
@@ -4054,6 +4070,7 @@ export interface components {
         };
         /** WatchListResponse */
         WatchListResponse: {
+            auto_tolerance: components["schemas"]["AutoToleranceRule"];
             /** Items */
             items: components["schemas"]["WatchOut"][];
             /** Total */
@@ -4115,6 +4132,11 @@ export interface components {
             target_rank: number;
             /** Tolerance */
             tolerance: number;
+            /**
+             * Tolerance Auto Ready
+             * @default false
+             */
+            tolerance_auto_ready: boolean;
             /**
              * Tolerance Mode
              * @default manual

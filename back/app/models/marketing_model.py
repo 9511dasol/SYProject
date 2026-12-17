@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from typing import NamedTuple
 
-from sqlalchemy import ForeignKey, Index, Integer, String, UniqueConstraint, and_
+from sqlalchemy import ForeignKey, Index, Integer, String, UniqueConstraint, and_, case, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import PORTABLE_JSON, Base
@@ -117,3 +117,19 @@ def resolve_total_conv(conversions, signup, purchase, apply) -> float:
     """
     breakdown = float(signup or 0) + float(purchase or 0) + float(apply or 0)
     return breakdown if breakdown else float(conversions or 0)
+
+
+def total_conv_expr():
+    """resolve_total_conv 를 **행마다** 적용하는 SQL 식 — func.sum() 으로 감싸 합계를 낸다.
+
+    합계를 먼저 내고 resolve_total_conv 를 한 번 부르면 안 된다. 한 기간 안에 세부 전환이
+    있는 행과 총합만 있는 행(엑셀에서 불러온 매체·날)이 섞이면, 세부 합이 0이 아니게 되는
+    순간 총합만 있는 행의 전환이 통째로 빠진다(전환 465건이 155건으로). 당월 리포트는
+    행마다 적용하므로(_db_rows_to_media_kpis) 모든 집계가 이 식으로 같은 기준을 쓴다.
+    """
+    breakdown = (
+        func.coalesce(MarketingData.signup, 0)
+        + func.coalesce(MarketingData.purchase, 0)
+        + func.coalesce(MarketingData.apply, 0)
+    )
+    return case((breakdown != 0, breakdown), else_=func.coalesce(MarketingData.conversions, 0))

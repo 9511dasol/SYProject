@@ -14,7 +14,7 @@ from app.models.marketing_model import (
     MarketingData,
     MarketingPeriodMeta,
     in_month,
-    resolve_total_conv,
+    total_conv_expr,
 )
 from app.repositories.undo_snapshot_repo import UndoSnapshotRepository
 from app.services import storage_service
@@ -636,7 +636,7 @@ class MarketingRepository:
                 func.sum(MarketingData.impressions).label("impressions"),
                 func.sum(MarketingData.clicks).label("clicks"),
                 func.sum(MarketingData.cost).label("cost"),
-                func.sum(MarketingData.conversions).label("conversions"),
+                func.sum(total_conv_expr()).label("total_conv"),
                 func.sum(MarketingData.conversion_revenue).label("revenue"),
                 func.sum(MarketingData.signup).label("signup"),
                 func.sum(MarketingData.purchase).label("purchase"),
@@ -651,7 +651,7 @@ class MarketingRepository:
             "impressions": int(r.impressions or 0),
             "clicks": int(r.clicks or 0),
             "cost": float(r.cost or 0),
-            "conversions": resolve_total_conv(r.conversions, r.signup, r.purchase, r.apply),
+            "conversions": float(r.total_conv or 0),  # 행마다 규칙 적용 후 합계
             "revenue": float(r.revenue or 0),
             "signup": float(r.signup or 0),
             "purchase": float(r.purchase or 0),
@@ -670,7 +670,7 @@ class MarketingRepository:
                 func.sum(MarketingData.impressions).label("impressions"),
                 func.sum(MarketingData.clicks).label("clicks"),
                 func.sum(MarketingData.cost).label("cost"),
-                func.sum(MarketingData.conversions).label("conversions"),
+                func.sum(total_conv_expr()).label("total_conv"),
                 func.sum(MarketingData.conversion_revenue).label("revenue"),
                 func.sum(MarketingData.signup).label("signup"),
                 func.sum(MarketingData.purchase).label("purchase"),
@@ -685,7 +685,7 @@ class MarketingRepository:
                 "impressions": int(r.impressions or 0),
                 "clicks": int(r.clicks or 0),
                 "cost": float(r.cost or 0),
-                "conversions": resolve_total_conv(r.conversions, r.signup, r.purchase, r.apply),
+                "conversions": float(r.total_conv or 0),  # 행마다 규칙 적용 후 합계
                 "revenue": float(r.revenue or 0),
                 "signup": float(r.signup or 0),
                 "purchase": float(r.purchase or 0),
@@ -694,28 +694,3 @@ class MarketingRepository:
             for r in rows
         }
 
-    def get_summary_by_period(self, year: int, month: int) -> list[dict]:
-        rows = (
-            self.db.query(
-                MarketingData.campaign_type,
-                func.sum(MarketingData.impressions).label("impressions"),
-                func.sum(MarketingData.clicks).label("clicks"),
-                func.sum(MarketingData.cost).label("cost"),
-                func.sum(MarketingData.conversions).label("conversions"),
-                func.sum(MarketingData.conversion_revenue).label("conversion_revenue"),
-            )
-            .filter(MarketingData.company_id == self.company_id, in_month(year, month))
-            .group_by(MarketingData.campaign_type)
-            .all()
-        )
-        return [
-            {
-                "campaign_type": r.campaign_type,
-                "impressions": int(r.impressions or 0),
-                "clicks": int(r.clicks or 0),
-                "cost": float(r.cost or 0),
-                "conversions": int(r.conversions or 0),
-                "conversion_revenue": float(r.conversion_revenue or 0),
-            }
-            for r in rows
-        ]

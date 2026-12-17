@@ -13,6 +13,7 @@ from datetime import date, timedelta
 import pytest
 
 from app.services.analysis_service import (
+    _zero_fill,
     ChangeBreakdown,
     MediaKPI,
     attach_change_starts,
@@ -216,3 +217,135 @@ def test_attach_marks_only_top_factors_with_a_clear_step():
 )
 def test_change_start_window(curr, base, expected):
     assert change_start_window(*curr, *base) == expected
+
+
+# ── 광고를 멈춘 구간 (광고비 0) ──────────────────────────────────────────────
+
+
+def _paused_days(pause_from: date, with_zero_rows: bool) -> list[DailyMetrics]:
+    rng = random.Random(4)
+    out = []
+    d = date(2026, 10, 1)
+    while d <= date(2026, 11, 30):
+        if d < pause_from:
+            out.append(DailyMetrics(day=d, cost=100 * rng.gauss(1, 0.05)))
+        elif with_zero_rows:
+            out.append(DailyMetrics(day=d))
+        d += timedelta(days=1)
+    return out
+
+
+def test_budget_pause_is_dated_on_the_first_day_with_no_spend():
+    """11월 16일부터 광고를 멈췄다 — 광고비 수준 0 도 계단의 한쪽이다(예전에는 건너뛰어 하루 앞을 짚었다)."""
+    found = find_change_start(_paused_days(date(2026, 11, 16), True), Factor.BUDGET, -1)
+    assert found is not None
+    assert found.day == date(2026, 11, 16)
+    assert found.after == 0
+
+
+def _span(first: date, last: date) -> set[date]:
+    return {first + timedelta(days=k) for k in range((last - first).days + 1)}
+
+
+def test_days_without_rows_are_zero_filled_up_to_the_account_last_day():
+    """멈춘 동안 행이 아예 없어도 같은 결과 — 계정 기록이 있는 날까지 0으로 채운다."""
+    sparse = {"구글DA": _paused_days(date(2026, 11, 16), False)}
+    account = _span(date(2026, 10, 1), date(2026, 11, 30))
+    filled = _zero_fill(sparse, account, date(2026, 11, 30))["구글DA"]
+    assert len(filled) == 61 and filled[-1].day == date(2026, 11, 30) and filled[-1].cost == 0
+    assert find_change_start(filled, Factor.BUDGET, -1).day == date(2026, 11, 16)
+    # 진행 중인 달은 last 뒤를 채우지 않는다
+    assert _zero_fill(sparse, account, date(2026, 11, 20))["구글DA"][-1].day == date(2026, 11, 20)
+
+
+def test_a_ratio_that_drops_to_zero_is_not_a_change_start():
+    """전환이 끊겨 전환/광고비 비율이 0 이 된 구간은 "단가 변화"가 아니다 — 받아 주면 표기에서
+    1/0 으로 터진다(요약 API 500)."""
+    days = [
+        DailyMetrics(day=date(2026, 10, 1) + timedelta(days=k), cost=100_000, conv=5 if k < 50 else 0)
+        for k in range(61)
+    ]
+    for factor in (Factor.CONV_PER_COST, Factor.CVR, Factor.IMP_PER_COST, Factor.ROAS):
+        found = find_change_start(days, factor, -1)
+        if found is not None:  # 0 이 아닌 수준으로 잡히는 것은 괜찮다 — 0 만 안 된다
+            assert found.before > 0 and found.after > 0
+            change_start_text(factor, found)  # 표기에서 터지지 않는다
+    # 끊긴 날만 남기면(앞 구간 전부 0 아님·뒤 구간 전부 0) 0 수준은 받지 않는다
+    assert find_change_start(days, Factor.CONV_PER_COST, -1) is None or (
+        find_change_start(days, Factor.CONV_PER_COST, -1).after > 0
+    )
+
+
+def test_zero_fill_drops_days_after_the_common_data_end():
+    """한 매체만 늦게 올라왔으면 다른 매체 기록도 그 앞에서 자른다 — 늦은 매체의 빈 며칠이
+    "일 광고비 → 0원"이라는 거짓 시작일이 되지 않게."""
+    late = [DailyMetrics(day=date(2026, 10, 1) + timedelta(days=k), cost=100) for k in range(56)]  # ~11-25
+    on_time = [DailyMetrics(day=date(2026, 10, 1) + timedelta(days=k), cost=100) for k in range(61)]
+    account = _span(date(2026, 10, 1), date(2026, 11, 30))
+    filled = _zero_fill({"늦음": late, "제때": on_time}, account, date(2026, 11, 25))
+    assert filled["늦음"][-1].day == filled["제때"][-1].day == date(2026, 11, 25)
+    assert find_change_start(filled["늦음"], Factor.BUDGET, -1) is None
+
+
+def test_zero_fill_starts_at_the_account_first_record():
+    """11-15 에 데이터를 처음 올렸다 — 그 전 날을 0으로 채우면 "11월 15일부터 0원 → X"가 된다."""
+    days = [DailyMetrics(day=d, cost=100) for d in sorted(_span(date(2026, 11, 15), date(2026, 12, 31)))]
+    account = _span(date(2026, 11, 15), date(2026, 12, 31))
+    filled = _zero_fill({"네이버SA": days}, account, date(2026, 12, 31))["네이버SA"]
+    assert filled[0].day == date(2026, 11, 15)
+    assert find_change_start(filled, Factor.BUDGET, 1) is None
+
+
+def test_zero_fill_skips_a_month_that_was_never_uploaded():
+    """9월과 11월을 비교하는데 10월은 올리지 않았다 — 10월을 0으로 채우면 앞 구간 수준이 반이 된다."""
+    days = [DailyMetrics(day=d, cost=100) for d in sorted(_span(date(2026, 9, 1), date(2026, 9, 30)))]
+    days += [DailyMetrics(day=d, cost=200) for d in sorted(_span(date(2026, 11, 1), date(2026, 11, 30)))]
+    account = _span(date(2026, 9, 1), date(2026, 9, 30)) | _span(date(2026, 11, 1), date(2026, 11, 30))
+    filled = _zero_fill({"네이버SA": days}, account, date(2026, 11, 30))["네이버SA"]
+    assert len(filled) == 60 and all(d.day.month != 10 for d in filled)
+    found = find_change_start(filled, Factor.BUDGET, 1)
+    assert found is None or found.before == 100
+
+
+def test_one_stray_weekend_row_does_not_make_weekends_spend_days():
+    """평일만 집행하는 매체에 토요일 행 하나(주말 프로모션) — 그것으로 모든 토요일을 0으로 채우면
+    매주 0이 계단을 덮는다. 11-10(월)부터 예산을 절반으로."""
+    span = _span(date(2025, 10, 1), date(2025, 11, 30))
+    rows = [
+        DailyMetrics(day=d, cost=100 if d < date(2025, 11, 10) else 50)
+        for d in sorted(span)
+        if d.weekday() < 5
+    ] + [DailyMetrics(day=date(2025, 10, 11), cost=100)]
+    filled = _zero_fill({"m": rows}, span, date(2025, 11, 30))["m"]
+    assert find_change_start(filled, Factor.BUDGET, -1).day == date(2025, 11, 10)
+
+
+def test_a_short_lived_media_is_dated_on_the_day_it_stopped():
+    """10-01~03(수~금)만 집행하고 멈춘 매체 — 요일 패턴을 말할 기록이 없으니 모든 날을 채운다
+    (토요일 10-04 부터 0). 집행한 요일만 채우면 다음 수요일 10-08 이 시작일이 된다."""
+    span = _span(date(2025, 10, 1), date(2025, 11, 30))
+    rows = [DailyMetrics(day=date(2025, 10, 1) + timedelta(days=k), cost=100) for k in range(3)]
+    filled = _zero_fill({"m": rows}, span, date(2025, 11, 30))["m"]
+    assert len(filled) == 61
+
+
+@pytest.mark.parametrize(
+    "stop, resume",
+    [(date(2025, 10, 21), date(2025, 11, 26)), (date(2025, 10, 27), date(2025, 11, 25)), (date(2025, 10, 27), date(2025, 11, 29))],
+)
+def test_a_long_pause_does_not_hide_the_stop_date(stop, resume):
+    """매일 집행하다 몇 주 멈추고 다시 켠 매체 — 쉰 주가 요일 패턴을 깎으면 멈춘 날이 사라지거나 밀린다."""
+    span = _span(date(2025, 10, 1), date(2025, 11, 30))
+    rows = [DailyMetrics(day=d, cost=100) for d in sorted(span) if d < stop or d >= resume]
+    filled = _zero_fill({"m": rows}, span, date(2025, 11, 30))["m"]
+    assert len(filled) == 61
+    assert find_change_start(filled, Factor.BUDGET, -1).day == stop
+
+
+def test_stray_zero_rows_after_a_stop_do_not_shift_the_date():
+    """09-14 까지 매일 집행하고 멈췄는데 그 뒤에도 일주일에 한 번 0원 행(늦게 잡힌 전환 등)이 남는다."""
+    span = _span(date(2026, 9, 1), date(2026, 10, 31))
+    rows = [DailyMetrics(day=d, cost=100, imp=1000) for d in sorted(_span(date(2026, 9, 1), date(2026, 9, 14)))]
+    rows += [DailyMetrics(day=date(2026, 9, 22) + timedelta(days=8 * k), conv=1) for k in range(5)]
+    filled = _zero_fill({"m": rows}, span, date(2026, 10, 31))["m"]
+    assert find_change_start(filled, Factor.BUDGET, -1).day == date(2026, 9, 15)

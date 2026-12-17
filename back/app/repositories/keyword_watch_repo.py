@@ -183,17 +183,24 @@ class KeywordWatchRepository:
         return result
 
     def history(self, watch_id: int, limit: int = 90) -> list[KeywordRankSnapshot]:
-        """최근 limit건을 날짜 오름차순으로 — 그래프는 왼쪽이 과거여야 한다."""
+        """최근 limit일을 날짜 오름차순으로 — 그래프는 왼쪽이 과거여야 한다.
+
+        날짜당 1건(나중 수집분 우선, recent_desc 와 같은 규칙). 같은 날 업로드와 자동 수집이
+        모두 있으면 행이 둘이라, 행 수로 자르면 "90일" 보기가 45일만 보이고 같은 날이 점 둘로
+        그려진다.
+        """
         rows = (
             self.db.query(KeywordRankSnapshot)
             .filter(KeywordRankSnapshot.watch_id == watch_id)
             .order_by(
-                KeywordRankSnapshot.stat_date.desc(), KeywordRankSnapshot.id.desc()
+                KeywordRankSnapshot.stat_date.desc(),
+                KeywordRankSnapshot.collected_at.desc(),
+                KeywordRankSnapshot.id.desc(),
             )
-            .limit(limit)
+            .limit(limit * 2)  # 날짜당 출처가 2개여도 limit일치를 확보
             .all()
         )
-        return list(reversed(rows))
+        return list(reversed(self._dedupe_dates_desc(rows, limit)))
 
     @staticmethod
     def _dedupe_dates_desc(

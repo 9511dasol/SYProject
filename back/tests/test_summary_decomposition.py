@@ -201,8 +201,8 @@ def test_other_company_history_does_not_change_usual_revenue_media(
     assert d["reason"] == "revenue_not_collected"
     db = session_factory()
     try:
-        assert AnalysisService(db, 2).usual_revenue_media == {"네이버SA"}
-        assert AnalysisService(db, 3).usual_revenue_media == frozenset()
+        assert AnalysisService(db, 2).usual_revenue_media(2026, 12) == {"네이버SA"}
+        assert AnalysisService(db, 3).usual_revenue_media(2026, 12) == frozenset()
     finally:
         db.close()
 
@@ -312,3 +312,90 @@ def test_flag_off_keeps_comparison_without_breakdown(session_factory):
         assert svc.breakdown(2026, 10, 2026, 9) is None
     finally:
         db.close()
+
+
+def test_usual_revenue_media_only_looks_up_to_the_report_month(session_factory):
+    """나중 달을 올려도 지난 리포트의 '매출 미수집' 판정이 바뀌지 않는다 (기능 B 와 같은 범위).
+
+    네이버SA: 1~3월 매출 0·전환 있음, 4~9월 매출 있음. 3월 리포트 기준으로는 평소 매출 매체가
+    아니다(3달 중 0달). 전 기간으로 보면 9달 중 6달이라 평소 매출 매체가 돼 3월이 미수집으로 바뀐다.
+    """
+    for m in range(1, 10):
+        _add(session_factory, 2026, m, revenue=0 if m <= 3 else 5_000_000)
+    db = session_factory()
+    try:
+        svc = AnalysisService(db, 1)
+        assert svc.usual_revenue_media(2026, 3) == frozenset()
+        assert svc.usual_revenue_media(2026, 9) == {"네이버SA"}
+    finally:
+        db.close()
+
+
+
+# ── 변화 시작일: 서비스가 일별 기록을 채우는 범위 (DB 경유) ─────────────────────
+
+
+def _add_days(session_factory, media: str, first: date, last: date, cost) -> None:
+    """first~last 매일 한 행. cost 는 날짜 → 광고비 함수(None 이면 행 없음)."""
+    from datetime import timedelta
+
+    db = session_factory()
+    d = first
+    while d <= last:
+        c = cost(d)
+        if c is not None:
+            db.add(
+                MarketingData(
+                    company_id=1, report_date=d, campaign_type=media, impressions=int(c / 5),
+                    clicks=int(c / 250), cost=c, conversions=0, conversion_revenue=c * 8,
+                    signup=0.0, purchase=c / 12_500, apply=0.0,
+                )  # fmt: skip
+            )
+        d += timedelta(days=1)
+    db.commit()
+    db.close()
+
+
+def _budget_starts(session_factory, year=2026, month=11, base=(2026, 10)) -> dict:
+    db = session_factory()
+    try:
+        b = AnalysisService(db, 1).breakdown(year, month, *base)
+        return {media: s.day for (media, f), s in b.change_starts.items() if f.value == "budget"}
+    finally:
+        db.close()
+
+
+def test_a_media_that_stopped_mid_month_gets_its_pause_date(session_factory):
+    """구글DA 가 11-16 부터 광고를 멈춰 행이 아예 없다 — 빈 날을 0으로 채워야 그날이 잡힌다."""
+    _add_days(session_factory, "네이버SA", date(2026, 10, 1), date(2026, 11, 30), lambda d: 1_000_000)
+    _add_days(
+        session_factory, "구글DA", date(2026, 10, 1), date(2026, 11, 30),
+        lambda d: 2_000_000 if d < date(2026, 11, 16) else None,
+    )  # fmt: skip
+    assert _budget_starts(session_factory).get("구글DA") == date(2026, 11, 16)
+
+
+def test_a_late_upload_is_not_a_pause(session_factory):
+    """구글DA 11-26~30 파일이 아직 안 올라왔다 — "11월 26일부터 0원"이 아니다."""
+    _add_days(session_factory, "네이버SA", date(2026, 10, 1), date(2026, 11, 30), lambda d: 1_000_000)
+    _add_days(session_factory, "구글DA", date(2026, 10, 1), date(2026, 11, 25), lambda d: 2_000_000)
+    assert "구글DA" not in _budget_starts(session_factory)
+
+
+def test_onboarding_mid_base_month_is_not_a_budget_start(session_factory):
+    """11-15 에 처음 올린 계정 — 그 전 날을 0으로 채우면 "11월 15일부터 0원 → X"가 된다."""
+    _add_days(session_factory, "네이버SA", date(2026, 11, 15), date(2026, 12, 31), lambda d: 1_000_000)
+    _add_days(session_factory, "구글DA", date(2026, 11, 15), date(2026, 12, 31), lambda d: 500_000)
+    assert _budget_starts(session_factory, 2026, 12, (2026, 11)) == {}
+
+
+def test_weekday_only_media_keeps_its_budget_start(session_factory):
+    """평일에만 집행하는 매체가 11-16(월)부터 예산을 두 배로 — 주말을 0으로 채우면 매주 두 번의
+    0이 계단을 덮어 날짜를 못 찾는다."""
+    weekday = lambda c: (lambda d: (c(d) if d.weekday() < 5 else None))  # noqa: E731
+    _add_days(
+        session_factory, "네이버SA", date(2026, 10, 1), date(2026, 11, 30),
+        weekday(lambda d: 1_000_000 if d < date(2026, 11, 16) else 2_000_000),
+    )  # fmt: skip
+    _add_days(session_factory, "구글DA", date(2026, 10, 1), date(2026, 11, 30), weekday(lambda d: 300_000))
+    assert _budget_starts(session_factory).get("네이버SA") == date(2026, 11, 16)

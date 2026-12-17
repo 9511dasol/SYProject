@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import math
+from decimal import ROUND_HALF_UP, Decimal
 from collections.abc import Callable, Sequence
 from datetime import date
 
@@ -17,20 +19,33 @@ from app.services.insight.seasonal import SeasonalAdjustment, SeasonalGrade
 TARGET_NAMES: dict[Target, str] = {Target.REVENUE: "매출", Target.CONVERSIONS: "전환수"}
 
 
+def _round_half_up(value: float, digits: int = 0) -> float:
+    """화면(decomposition.ts)의 Math.round 와 같은 반올림 — .5 는 위로(+∞ 쪽).
+
+    파이썬 round 는 .5 를 짝수 쪽으로 보내서(round(2.5) == 2), 같은 금액이 화면과 메일·코멘트에서
+    1원 달라질 수 있다. Math.round(x · 10^d) / 10^d 를 그대로 옮긴다.
+    """
+    scale = 10**digits
+    return math.floor(value * scale + 0.5) / scale
+
+
 def amount_text(amount: float, target: Target) -> str:
     """기여액 — 매출은 원 단위 정수, 전환수는 소수 한 자리(LMDI 기여는 소수가 된다)."""
     if target is Target.CONVERSIONS:
-        value = round(amount, 1)
+        value = _round_half_up(amount, 1)
         return f"{value:+,.1f}건" if value else "0건"
-    value = round(amount)
+    value = int(_round_half_up(amount))
     return f"{value:+,}원" if value else "0원"
 
 
 def total_text(value: float, target: Target) -> str:
     """기간 합계 — 부호 없이."""
     if target is Target.CONVERSIONS:
-        return f"{value:,.1f}건".replace(".0건", "건")
-    return f"{round(value):,}원"
+        # 화면은 toLocaleString(최대 소수 1자리) — 반올림이 .5 올림이다. f"{:.1f}" 는 짝수 쪽
+        # (12.25 → "12.2")이라 화면 "12.3건"과 갈린다. 짧은 십진 표기 기준으로 반올림한다.
+        rounded = Decimal(repr(float(value))).quantize(Decimal("0.1"), ROUND_HALF_UP)
+        return f"{rounded:,.1f}건".replace(".0건", "건")
+    return f"{int(_round_half_up(value)):,}원"
 
 
 def cell_name(cell: Cell) -> str:

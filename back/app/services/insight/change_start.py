@@ -97,7 +97,8 @@ def find_change_start(
 ) -> ChangeStart | None:
     """factor 의 일별 값에서 계단 변화가 시작된 날을 찾는다. 없으면 None.
 
-    days: 비교 기준 달 첫날 ~ 대상 달 마지막 날의 일별 합계(날짜순, 빠진 날 가능).
+    days: 비교 기준 달 첫날 ~ 대상 달 마지막 날의 일별 합계(날짜순). 집행이 없던 날은 0으로
+    채워 넘겨야 한다 — 빠진 날은 그냥 건너뛰므로, 광고를 멈춘 며칠이 "변화"로 보이지 않는다.
     direction: 분해 기여액 — 부호가 같은 변화만 인정한다(음수면 하락).
     """
     if factor not in _RATIO or direction == 0:
@@ -123,7 +124,10 @@ def find_change_start(
     best: tuple[float, int, float, float] | None = None
     for k in range(MIN_SEGMENT_DAYS, len(nw) - MIN_SEGMENT_DAYS + 1):
         a, b = _level(nw[:k]), _level(nw[k:])
-        if not a or not b:
+        if den_key is None:
+            if a is None or b is None:  # 일 광고비 0 은 유효한 수준이다 — 광고를 멈춘 구간
+                continue
+        elif not a or not b:  # 비율이 0 인 구간은 수집 누락·전환 끊김이지 "단가 변화"가 아니다
             continue
         sse = _sse(nw[:k], a) + _sse(nw[k:], b)
         if best is None or sse < best[0]:
@@ -136,7 +140,12 @@ def find_change_start(
         return None
     if sse1 > STEP_VS_TREND * _trend_sse(nw):
         return None
-    step = math.log(after / before)
+    if before > 0 and after > 0:
+        step = math.log(after / before)
+    elif before == after:
+        return None
+    else:  # 일 광고비 한쪽이 0 — 멈췄거나 새로 시작했다. 변화 폭은 무한대로 본다
+        step = math.inf if after > before else -math.inf
     if abs(step) < MIN_LOG_CHANGE or (step > 0) != (direction > 0):
         return None
     return ChangeStart(day=points[k][0], before=before, after=after)

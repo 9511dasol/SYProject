@@ -36,6 +36,7 @@ import type {
   AlertSummary,
   KeywordInsight,
   RankWatch,
+  RankWatchListResponse,
   SnapshotUploadResponse,
   WatchCreateResult,
   WatchDevice,
@@ -365,12 +366,8 @@ function FilterChip({
 
 type ToleranceMode = RankWatch['tolerance_mode'];
 
-/**
- * 허용 오차 자동 모드(기능 B) — 서버(rank_monitor_service)의 값과 같아야 한다.
- * 순위 기록이 이보다 적으면 자동을 골라도 0.5로 판정한다.
- */
-const AUTO_TOLERANCE_MIN_RECORDS = 14;
-const AUTO_FALLBACK_TOLERANCE = 0.5;
+/** 자동 허용 오차 규칙(기록 몇 건부터·대기값·범위) — 목록 응답이 서버 상수를 그대로 내려 준다 */
+type AutoToleranceRule = RankWatchListResponse['auto_tolerance'];
 
 /** "±0.42" — 자동값은 소수가 길어 둘째 자리까지만 */
 function toleranceText(v: number): string {
@@ -378,15 +375,19 @@ function toleranceText(v: number): string {
 }
 
 /**
- * 자동 모드의 현재 상태 한 줄 — 등록 화면(감시 없음)과 수정·목록(감시 있음)이 같이 쓴다.
- * 기록이 모자라 아직 0.5로 판정 중이면 그 사실과 언제 바뀌는지를 말한다.
+ * 자동 모드의 현재 상태 한 줄 — 등록 화면(감시 없음)과 수정 화면(감시 있음)이 같이 쓴다.
+ * 기록이 모자라 아직 대기값으로 판정 중이면 그 사실과 언제 바뀌는지를 말한다.
+ * 숫자는 서버가 준 규칙에서만 가져온다 — 목록을 아직 못 받았으면 숫자 없이 말한다.
  */
-function autoToleranceNote(watch?: RankWatch): string {
+function autoToleranceNote(rule: AutoToleranceRule | undefined, watch?: RankWatch): string {
+  const after = rule ? `순위 기록이 ${rule.min_records}건 쌓이면` : '순위 기록이 충분히 쌓이면';
   if (!watch) {
-    return `새 키워드는 기록이 없어 처음에는 ${AUTO_FALLBACK_TOLERANCE}로 판정하고, 순위 기록이 ${AUTO_TOLERANCE_MIN_RECORDS}건 쌓이면 자동으로 전환됩니다.`;
+    const first = rule ? `처음에는 ${rule.fallback}로 판정하고` : '처음에는 기본값으로 판정하고';
+    return `새 키워드는 기록이 없어 ${first}, ${after} 자동으로 전환됩니다.`;
   }
-  if (watch.tolerance_records < AUTO_TOLERANCE_MIN_RECORDS) {
-    return `순위 기록 ${watch.tolerance_records}건 — ${AUTO_TOLERANCE_MIN_RECORDS}건이 쌓이면 자동으로 전환됩니다. 그때까지는 ${AUTO_FALLBACK_TOLERANCE}로 판정합니다.`;
+  if (!watch.tolerance_auto_ready) {
+    // 대기 중에는 서버가 effective_tolerance 에 대기값을 넣어 준다
+    return `순위 기록 ${watch.tolerance_records}건 — ${after} 자동으로 전환됩니다. 그때까지는 ${toleranceText(watch.effective_tolerance)}로 판정합니다.`;
   }
   return `지금 자동값 ${toleranceText(watch.effective_tolerance)} — 최근 순위 ${watch.tolerance_records}건의 평소 변동폭입니다.`;
 }
@@ -472,12 +473,15 @@ function WatchSettingsFields({
   form,
   onChange,
   watch,
+  autoRule,
   children,
 }: {
   form: WatchSettingsForm;
   onChange: (patch: Partial<WatchSettingsForm>) => void;
   /** 수정 모달에서만 — 자동 모드의 지금 값·기록 수를 보여 준다 */
   watch?: RankWatch;
+  /** 자동 허용 오차 규칙 — 목록 응답에서. 아직 없으면 안내 문구가 숫자 없이 나온다 */
+  autoRule?: AutoToleranceRule;
   children?: React.ReactNode;
 }) {
   return (
@@ -506,7 +510,9 @@ function WatchSettingsFields({
         onChange={(e) => onChange({ toleranceMode: e.target.value as ToleranceMode })}
         hint={
           form.toleranceMode === 'auto'
-            ? '키워드마다 최근 30건 순위의 평소 변동폭으로 정합니다 (0.3~2.0)'
+            ? autoRule
+              ? `키워드마다 최근 ${autoRule.window}건 순위의 평소 변동폭으로 정합니다 (${autoRule.min}~${autoRule.max})`
+              : '키워드마다 최근 순위의 평소 변동폭으로 정합니다'
             : '모든 키워드에 같은 값을 씁니다'
         }
       >
@@ -518,7 +524,7 @@ function WatchSettingsFields({
         // 잡고), 늘 출렁이는 키워드는 넓게(매일 오는 헛알림을 줄인다) 잡힌다.
         <div className="text-xs text-fg-muted rounded-lg bg-surface-2 border border-border px-3 py-2 self-end leading-relaxed">
           <i className="bx bx-info-circle mr-1 align-[-1px] text-primary" aria-hidden />
-          {autoToleranceNote(watch)}
+          {autoToleranceNote(autoRule, watch)}
         </div>
       ) : (
         <Input
@@ -910,7 +916,7 @@ export default function RankMonitorClient() {
             목표 {w.target_rank}위
             {w.effective_tolerance > 0 && ` (${toleranceText(w.effective_tolerance)}`}
             {w.tolerance_mode === 'auto' &&
-              (w.tolerance_records < AUTO_TOLERANCE_MIN_RECORDS ? ' · 자동 대기' : ' · 자동')}
+              (w.tolerance_auto_ready ? ' · 자동' : ' · 자동 대기')}
             {w.effective_tolerance > 0 && ')'}
           </>
         );
@@ -1341,6 +1347,7 @@ export default function RankMonitorClient() {
           <WatchSettingsFields
             form={form}
             onChange={(patch) => setForm((f) => ({ ...f, ...patch }))}
+            autoRule={watchesQuery.data?.auto_tolerance}
           >
             <Select
               label="디바이스"
@@ -1405,6 +1412,7 @@ export default function RankMonitorClient() {
               form={editForm}
               onChange={(patch) => setEditForm((f) => (f ? { ...f, ...patch } : f))}
               watch={editWatch ?? undefined}
+              autoRule={watchesQuery.data?.auto_tolerance}
             />
             <p className="text-xs text-fg-subtle">
               판정 기준(목표 순위·허용 오차·방식·연속 이탈)을 바꾸면 연속 이탈 횟수가 새 기준으로

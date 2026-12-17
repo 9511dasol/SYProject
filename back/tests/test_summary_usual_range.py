@@ -379,5 +379,181 @@ def test_roas_ignores_months_where_revenue_was_not_collected(client, session_fac
     db.commit()
     db.close()
 
-    roas = _by_metric(_summary(client))["roas"]
-    assert roas["status"] == "insufficient"  # 11월 창은 판정하지 않는다
+    ranges = _by_metric(_summary(client))
+    assert ranges["roas"]["status"] == "insufficient"  # 11월 창은 판정하지 않는다
+    # 매출 합계도 같다 — 구글SA 매출이 빠져 계정 매출이 줄었지만 "평소보다 낮음"이 아니다
+    assert ranges["revenue"]["status"] == "insufficient"
+
+
+def test_revenue_baseline_skips_an_earlier_uncollected_month(client, session_factory):
+    """9월에만 구글SA 매출이 빠졌다. 그 달이 기준선에 섞이면 10~11월이 "평소보다 높음"으로
+    잡힌다 — 9월 이후 기록만 쓰므로 11월 매출은 "밖"이 아니다(기준선이 모자라 기록 부족)."""
+    _seed_ratio_days(session_factory, clicks=4_000)
+    db = session_factory()
+    d = date(2026, 6, 1)
+    while d < date(2026, 12, 1):
+        revenue = 0 if date(2026, 9, 1) <= d < date(2026, 10, 1) else 30_000_000
+        db.add(_row(d, 3_000_000, 4_000, revenue, media="구글SA"))
+        d += timedelta(days=1)
+    db.commit()
+    db.close()
+
+    revenue = _by_metric(_summary(client))["revenue"]
+    assert revenue["status"] != "out"
+
+
+# ── 기록이 한 달을 다 덮지 못한 달 ────────────────────────────────────────────
+
+
+def test_no_seasonal_for_a_month_still_in_progress(client, session_factory):
+    """11월 16일치만 있다 — 한 달 전체인 10월과 비교하면 변화가 없어도 "-48%"가 된다."""
+    _seed_daily(session_factory, end=date(2026, 11, 17))
+    _seed_past_seasons(session_factory)
+    assert _summary(client)["compare_mom"]["seasonal"] == []
+
+
+def test_partial_first_month_is_not_a_seasonal_sample(client, session_factory):
+    """2024-10 은 20일부터 기록이 있다 — 그 달 합계로 만든 2024년 10→11월 변화율은 표본이 아니다."""
+    _seed_daily(session_factory)
+    db = session_factory()
+    db.add(_row(date(2024, 10, 20), 30e6, 120_000, 240e6))
+    db.add(_row(date(2024, 11, 1), 33e6, 120_000, 240e6))
+    db.add(_row(date(2025, 10, 1), 30e6, 120_000, 240e6))
+    db.add(_row(date(2025, 11, 1), 36e6, 120_000, 240e6))
+    db.commit()
+    db.close()
+
+    cost = {s["metric"]: s for s in _summary(client)["compare_mom"]["seasonal"]}["cost"]
+    assert cost["samples"] == 1
+    assert cost["expected"] == pytest.approx(0.20)  # 2025 표본만
+
+
+# ── 한 매체만 늦게 올라온 경우 ───────────────────────────────────────────────
+
+
+def test_late_media_upload_does_not_look_like_a_drop(client, session_factory):
+    """구글SA 11월 25~30일 파일이 아직 안 올라왔다. 그 며칠의 계정 합계는 네이버SA 만의 합이라
+    작게 잡힌다 — 자르지 않으면 광고비·클릭·매출이 "11월 25일부터 평소보다 낮음"이 된다."""
+    _seed_ratio_days(session_factory, clicks=4_000)
+    db = session_factory()
+    d = date(2026, 6, 1)
+    while d < date(2026, 11, 25):
+        db.add(_row(d, 1_100_000, 4_000, 8_000_000, media="구글SA"))
+        d += timedelta(days=1)
+    db.commit()
+    db.close()
+    _seed_past_seasons(session_factory)  # 표본이 있어야 아래 계절 보정 확인이 의미가 있다
+
+    ranges = _by_metric(_summary(client))
+    for metric in ("cost", "clicks", "revenue"):
+        assert ranges[metric]["status"] != "out", (metric, ranges[metric]["text"])
+    # 11월은 24일까지만 믿을 수 있다 — 진행 중인 달처럼 계절 보정을 내지 않는다
+    assert _summary(client)["compare_mom"]["seasonal"] == []
+
+
+def _daily(first: date, last: date, step: int = 1) -> set[date]:
+    return {first + timedelta(days=k) for k in range(0, (last - first).days + 1, step)}
+
+
+def test_a_media_that_stopped_long_ago_does_not_hold_back_the_account():
+    from app.services.usual_range_service import common_data_end
+
+    days = {
+        "네이버SA": _daily(date(2026, 11, 17), date(2026, 11, 30)),
+        "구글SA": _daily(date(2026, 11, 17), date(2026, 11, 27)),
+        "카카오": _daily(date(2026, 8, 20), date(2026, 9, 3)),  # 석 달 전에 그만뒀다
+    }
+    assert common_data_end(days) == date(2026, 11, 27)
+    assert common_data_end({}) is None
+
+
+def test_a_media_that_runs_once_a_week_does_not_hold_back_the_account():
+    """월요일에만 집행하는 매체는 마지막 기록일이 늘 며칠 앞 — 늦게 올라온 것이 아니다."""
+    from app.services.usual_range_service import common_data_end
+
+    days = {
+        "네이버SA": _daily(date(2026, 11, 17), date(2026, 11, 30)),
+        "주간매체": _daily(date(2026, 11, 16), date(2026, 11, 23), step=7),  # 11-16·11-23 월요일
+    }
+    assert common_data_end(days) == date(2026, 11, 30)
+
+
+def test_a_past_month_is_not_cut_once_later_data_arrives(client, session_factory):
+    """구글SA 가 11-26 에 집행을 멈췄고 12월 데이터(네이버SA)가 이미 올라왔다 — 11월 리포트는
+    11-30 까지 모두 쓴다. 리포트 달 안의 기록만 보고 자르면 11월이 영영 "진행 중인 달"이 된다."""
+    from app.services.usual_range_service import account_data_end, query_daily_totals
+
+    _seed_daily(session_factory, end=date(2026, 12, 16))
+    db = session_factory()
+    d = date(2026, 6, 1)
+    while d <= date(2026, 11, 26):
+        db.add(_row(d, 1_100_000, 4_000, 8_000_000, media="구글SA"))
+        d += timedelta(days=1)
+    db.commit()
+    try:
+        assert account_data_end(db, 1) == date(2026, 12, 15)
+        nov = query_daily_totals(db, 1, date(2026, 12, 1))
+        assert nov[-1].day == date(2026, 11, 30)
+    finally:
+        db.close()
+
+
+def test_weekday_only_media_does_not_lag_on_weekends():
+    """평일에만 집행하는 매체 — 가장 최근 기록이 일요일이어도 금요일에서 자르지 않는다."""
+    from app.services.usual_range_service import common_data_end
+
+    daily = _daily(date(2026, 10, 19), date(2026, 11, 1))  # 11-01 일요일
+    weekdays = {d for d in daily if d.weekday() < 5}
+    assert common_data_end({"네이버SA": daily, "B2B매체": weekdays}) == date(2026, 11, 1)
+    # 같은 매체가 월요일(11-02) 기록을 빠뜨리면 그건 늦은 것이다
+    daily2 = daily | {date(2026, 11, 2)}
+    assert common_data_end({"네이버SA": daily2, "B2B매체": weekdays}) == date(2026, 10, 30)
+
+
+def test_a_finished_month_without_rows_on_its_last_day_is_not_in_progress():
+    """주말에 쉬는 계정의 11월(30일이 일요일)은 12월 데이터가 있으면 끝난 달이다."""
+    from app.services.usual_range_service import DailyTotal, partial_months
+
+    nov = [DailyTotal(d, 1, 1, 1, 0, 0) for d in sorted(_daily(date(2026, 11, 1), date(2026, 11, 27)))]
+    assert partial_months(nov, data_end=date(2026, 12, 11)) == frozenset()
+    assert partial_months(nov, data_end=date(2026, 11, 27)) == {(2026, 11)}
+    assert partial_months(nov) == {(2026, 11)}  # data_end 를 모르면 마지막 행으로 본다
+
+
+def test_a_weekday_account_month_ending_on_a_weekend_is_finished():
+    """평일에만 집행하는 계정 — 10월 31일이 토요일이라 10-30(금)이 마지막 기록이어도 끝난 달이다.
+    매일 집행하는 계정이 10-30 에서 끊겼으면 일주일 전 토요일 기록이 있으므로 진행 중이다."""
+    from app.services.usual_range_service import DailyTotal, partial_months
+
+    oct_days = _daily(date(2026, 10, 1), date(2026, 10, 30))
+    weekday = [DailyTotal(d, 1, 1, 1, 0, 0) for d in sorted(oct_days) if d.weekday() < 5]
+    every = [DailyTotal(d, 1, 1, 1, 0, 0) for d in sorted(oct_days)]
+    assert partial_months(weekday, data_end=date(2026, 10, 30)) == frozenset()
+    assert partial_months(every, data_end=date(2026, 10, 30)) == {(2026, 10)}
+
+
+def _totals(days) -> list:
+    from app.services.usual_range_service import DailyTotal
+
+    return [DailyTotal(d, 1, 1, 1, 0, 0) for d in sorted(days)]
+
+
+def test_partial_month_rule_reads_several_weeks_not_one_day():
+    from app.services.usual_range_service import partial_months
+
+    dec = _daily(date(2025, 11, 1), date(2025, 12, 30))
+    # 매일 집행하는 계정에 휴일(12-24) 하루가 비었다 — 12-31 이 아직 없으니 진행 중인 달이다
+    assert partial_months(_totals(dec - {date(2025, 12, 24)}), date(2025, 12, 30)) == {(2025, 12)}
+    # 평일만 집행하는 계정에 토요일(11-22) 행이 하나 섞였다 — 11-29·30 주말은 원래 쉬는 날이다
+    wk = {d for d in _daily(date(2025, 10, 1), date(2025, 11, 28)) if d.weekday() < 5}
+    assert partial_months(_totals(wk | {date(2025, 11, 22)}), date(2025, 11, 28)) == frozenset()
+
+
+def test_a_weekday_account_starting_after_a_weekend_has_a_full_first_month():
+    """2025-02-01·02 은 주말 — 평일만 집행하는 계정이 2-03(월)부터 기록하면 2월은 다 덮은 달이다."""
+    from app.services.usual_range_service import partial_months
+
+    wk = {d for d in _daily(date(2025, 2, 3), date(2025, 5, 30)) if d.weekday() < 5}
+    assert partial_months(_totals(wk), date(2025, 5, 30)) == frozenset()
+    daily = _daily(date(2025, 2, 10), date(2025, 5, 31))
+    assert partial_months(_totals(daily), date(2025, 5, 31)) == {(2025, 2)}

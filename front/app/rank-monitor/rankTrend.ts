@@ -64,5 +64,6 @@ export function rankChange(watch: RankWatch): RankChange | null {
 /** 최신 기록이 목표(+허용 오차) 안인지 — 연속 이탈 판정과 달리 "오늘 한 번"만 본다 */
 export function isWithinTarget(watch: RankWatch): boolean {
   const rank = watch.latest?.avg_rank;
-  return rank != null && rank <= watch.target_rank + watch.tolerance;
+  // 판정과 같은 허용 오차 — 자동 모드면 최근 순위로 산정한 값(effective_tolerance)
+  return rank != null && rank <= watch.target_rank + watch.effective_tolerance;
 }

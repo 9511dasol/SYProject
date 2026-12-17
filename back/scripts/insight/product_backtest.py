@@ -21,6 +21,8 @@ from collections import Counter, defaultdict
 from datetime import date
 from pathlib import Path
 
+import pandas as pd
+
 from _common import add_db_args, env_path, load_daily, readonly_conn
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # back/ — app 패키지
@@ -29,6 +31,7 @@ from app.services.insight.seasonal import revenue_not_collected_months  # noqa: 
 from app.services.usual_range_service import (  # noqa: E402
     RANGE_METRICS,
     DailyTotal,
+    common_data_end,
     usual_ranges,
 )
 
@@ -43,7 +46,19 @@ NAMES = {
 
 
 def _daily_totals(df) -> list[DailyTotal]:
-    """load_daily 결과(매체·일) → 계정 전체 일별 합계. 전환수 규칙은 load_daily 가 이미 적용했다."""
+    """load_daily 결과(매체·일) → 계정 전체 일별 합계. 전환수 규칙은 load_daily 가 이미 적용했다.
+
+    제품과 같이, 가장 최근 데이터에서 늦게 올라온 매체가 있으면 그 매체의 마지막 기록일까지만
+    쓴다(account_data_end 와 같은 규칙).
+    """
+    media_days = {
+        m: set(g["report_date"].dt.date)
+        for m, g in df[df["report_date"] > df["report_date"].max() - pd.Timedelta(days=14)]
+        .groupby("campaign_type")
+    }
+    cutoff = common_data_end(media_days)
+    if cutoff is not None:
+        df = df[df["report_date"].dt.date <= cutoff]
     g = (
         df.groupby("report_date")[["imp", "clk", "cost", "conv", "rev"]]
         .sum()
@@ -92,13 +107,13 @@ def main() -> None:
         set()
     )  # (지표, 시작일, 방향) — 같은 사건을 두 달에 세지 않게
     new_by_month: dict[tuple[int, int], Counter] = {}
-    status_by_metric: dict[str, Counter] = defaultdict(Counter)
+    status_by_month: dict[tuple[int, int], dict[str, str]] = defaultdict(dict)
     events = []
     for y, m in _months(daily[0].day, daily[-1].day):
         upto = [t for t in daily if (t.day.year, t.day.month) <= (y, m)]
         new = Counter()
         for r in usual_ranges(upto, y, m, revenue_not_collected=not_collected):
-            status_by_metric[r.metric][r.status] += 1
+            status_by_month[(y, m)][r.metric] = r.status
             for e in r.events:
                 key = (r.metric, e.start, e.direction)
                 if key in seen:
@@ -139,7 +154,8 @@ def main() -> None:
     for mt in RANGE_METRICS:
         n = sum(new_by_month[ym][mt] for ym in months)
         total += n
-        st = status_by_metric[mt]
+        # 판정 가능한 달만 센다 — 위의 월당 사건 수와 같은 분모
+        st = Counter(status_by_month[ym][mt] for ym in months)
         print(
             f"{NAMES[mt]:6s} {n:6d} {n / len(months):6.2f}   {st['in']:3d} / {st['out']:3d} / {st['insufficient']:3d}"
         )

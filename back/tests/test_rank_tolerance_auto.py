@@ -21,10 +21,12 @@ from app.models.rank_alert_log_model import RankAlertLog
 from app.models.system_setting_model import SystemSetting
 from app.models.user_model import User
 from app.routers import rank_monitor_router
-from app.services.insight.baseline import auto_tolerance
+from app.services.insight.baseline import AUTO_TOLERANCE_MAX, AUTO_TOLERANCE_MIN, auto_tolerance
 from app.services.rank.base import RankObservation
 from app.services.rank_monitor_service import (
     AUTO_FALLBACK_TOLERANCE,
+    AUTO_TOLERANCE_MIN_RECORDS,
+    AUTO_TOLERANCE_WINDOW,
     compute_streak,
     effective_tolerance,
     ingest_observations,
@@ -217,10 +219,20 @@ def test_api_defaults_to_manual_and_reports_effective_tolerance(client):
         "/api/rank-monitor/watches", json={"items": [{"keyword": "마케팅자동화"}]}
     )
     assert res.status_code == 200, res.text
-    watch = client.get("/api/rank-monitor/watches").json()["items"][0]
+    body = client.get("/api/rank-monitor/watches").json()
+    watch = body["items"][0]
     assert watch["tolerance_mode"] == "manual"
     assert watch["effective_tolerance"] == 0.5
     assert watch["tolerance_records"] == 0
+    assert watch["tolerance_auto_ready"] is False
+    # 화면 안내 문구가 쓰는 규칙 — 서버 상수 그대로 (화면에 숫자를 따로 박지 않는다)
+    assert body["auto_tolerance"] == {
+        "window": AUTO_TOLERANCE_WINDOW,
+        "min_records": AUTO_TOLERANCE_MIN_RECORDS,
+        "fallback": AUTO_FALLBACK_TOLERANCE,
+        "min": AUTO_TOLERANCE_MIN,
+        "max": AUTO_TOLERANCE_MAX,
+    }
 
 
 def test_switching_to_auto_recomputes_the_streak(client, db):
@@ -245,6 +257,7 @@ def test_switching_to_auto_recomputes_the_streak(client, db):
         auto_tolerance(JUMPY + [3.5, 3.6])
     )
     assert body["tolerance_records"] == 16
+    assert body["tolerance_auto_ready"] is True
     assert body["breach_streak"] == 0 and body["is_breached"] is False
 
 
@@ -254,3 +267,24 @@ def test_api_rejects_unknown_mode(client):
         json={"items": [{"keyword": "마케팅자동화", "tolerance_mode": "smart"}]},
     )
     assert res.status_code == 422
+
+
+def test_history_is_one_point_per_date(db):
+    """같은 날 업로드와 자동 수집이 모두 있으면 행이 둘 — "90일" 보기는 행이 아니라 날짜로 센다."""
+    from app.repositories.keyword_watch_repo import KeywordWatchRepository
+
+    watch = _watch(db)
+    _seed_snapshots(db, watch.id, [3.0] * 100)
+    for i in range(100):
+        db.add(
+            KeywordRankSnapshot(
+                company_id=1, watch_id=watch.id, stat_date=D0 + timedelta(days=i),
+                avg_rank=2.0, impressions=100, clicks=5, source="api",
+            )  # fmt: skip
+        )
+    db.commit()
+
+    items = KeywordWatchRepository(db, 1).history(watch.id, limit=90)
+    days = [s.stat_date for s in items]
+    assert len(days) == 90 and len(set(days)) == 90
+    assert days == sorted(days) and days[-1] == D0 + timedelta(days=99)

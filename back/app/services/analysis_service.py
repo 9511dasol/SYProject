@@ -1,5 +1,7 @@
+from collections import Counter
+from collections.abc import Collection
 from dataclasses import dataclass, field, replace
-from datetime import date
+from datetime import date, timedelta
 from functools import cached_property
 
 from sqlalchemy import func
@@ -10,7 +12,7 @@ from app.models.marketing_model import (
     derived_kpis,
     in_month,
     month_bounds,
-    resolve_total_conv,
+    total_conv_expr,
 )
 from app.services.insight.change_start import (
     DETECTABLE_FACTORS,
@@ -28,6 +30,7 @@ from app.services.insight.decomposition import (
     roas_split,
     usual_revenue_media,
 )
+from app.services.usual_range_service import account_data_end
 
 
 def _safe_pct(new: float, old: float) -> float:
@@ -265,11 +268,8 @@ def _query_kpis(
             func.sum(MarketingData.impressions).label("impressions"),
             func.sum(MarketingData.clicks).label("clicks"),
             func.sum(MarketingData.cost).label("cost"),
-            func.sum(MarketingData.conversions).label("conversions"),
+            func.sum(total_conv_expr()).label("total_conv"),
             func.sum(MarketingData.conversion_revenue).label("revenue"),
-            func.sum(MarketingData.signup).label("signup"),
-            func.sum(MarketingData.purchase).label("purchase"),
-            func.sum(MarketingData.apply).label("apply"),
         )
         .filter(MarketingData.company_id == company_id, in_month(year, month))
         .group_by(MarketingData.campaign_type)
@@ -281,7 +281,7 @@ def _query_kpis(
         imp = int(r.impressions or 0)
         clk = int(r.clicks or 0)
         cost = float(r.cost or 0)
-        conv = round(resolve_total_conv(r.conversions, r.signup, r.purchase, r.apply), 2)
+        conv = round(float(r.total_conv or 0), 2)  # 행마다 규칙 적용 후 합계
         rev = float(r.revenue or 0)
         # CTR·CPC·ROAS 는 derived_kpis 단일 출처 — 대시보드·비교 블록과 공식이 같아야
         # AI 코멘트의 수치가 화면과 어긋나지 않는다. 반올림(4자리)은 여기 표시 규칙.
@@ -302,8 +302,12 @@ def _query_kpis(
     return result
 
 
-def _query_monthly_revenue(db: Session, company_id: int) -> dict[str, list[float]]:
-    """매체별로 데이터가 있는 달마다의 매출 합계 — "평소 매출 매체" 판정용(A9)."""
+def _query_monthly_revenue(db: Session, company_id: int, end: date) -> dict[str, list[float]]:
+    """end(배타) 이전, 매체별로 데이터가 있는 달마다의 매출 합계 — "평소 매출 매체" 판정용(A9).
+
+    리포트 달 이후는 보지 않는다 — 기능 B 의 매출 미수집 판정(usual_range_service)과 같은
+    범위여야 같은 달을 두 기능이 다르게 말하지 않고, 나중 달을 올려도 지난 리포트가 바뀌지 않는다.
+    """
     year = func.extract("year", MarketingData.report_date)
     month = func.extract("month", MarketingData.report_date)
     rows = (
@@ -311,7 +315,7 @@ def _query_monthly_revenue(db: Session, company_id: int) -> dict[str, list[float
             MarketingData.campaign_type,
             func.sum(MarketingData.conversion_revenue).label("revenue"),
         )
-        .filter(MarketingData.company_id == company_id)
+        .filter(MarketingData.company_id == company_id, MarketingData.report_date < end)
         .group_by(MarketingData.campaign_type, year, month)
         .all()
     )
@@ -334,11 +338,8 @@ def _query_daily(
             func.sum(MarketingData.impressions).label("impressions"),
             func.sum(MarketingData.clicks).label("clicks"),
             func.sum(MarketingData.cost).label("cost"),
-            func.sum(MarketingData.conversions).label("conversions"),
+            func.sum(total_conv_expr()).label("total_conv"),
             func.sum(MarketingData.conversion_revenue).label("revenue"),
-            func.sum(MarketingData.signup).label("signup"),
-            func.sum(MarketingData.purchase).label("purchase"),
-            func.sum(MarketingData.apply).label("apply"),
         )
         .filter(
             MarketingData.company_id == company_id,
@@ -357,10 +358,93 @@ def _query_daily(
                 cost=float(r.cost or 0),
                 imp=float(r.impressions or 0),
                 clk=float(r.clicks or 0),
-                conv=resolve_total_conv(r.conversions, r.signup, r.purchase, r.apply),
+                conv=float(r.total_conv or 0),
                 rev=float(r.revenue or 0),
             )
         )
+    return out
+
+
+def _account_days(db: Session, company_id: int, start: date, last: date) -> set[date]:
+    """[start, last] 안에서 계정에 기록(어느 매체든)이 있는 날."""
+    rows = (
+        db.query(MarketingData.report_date)
+        .filter(
+            MarketingData.company_id == company_id,
+            MarketingData.report_date >= start,
+            MarketingData.report_date <= last,
+        )
+        .distinct()
+        .all()
+    )
+    return {r.report_date for r in rows}
+
+
+# 요일 패턴을 따지려면 이만큼(일) 기록이 이어져 있어야 한다 — 그보다 짧으면 모든 요일을 집행일로 본다
+_WEEKDAY_PATTERN_MIN_DAYS = 14
+# 요일 패턴을 셀 때 한 주로 치는 최소 집행일 수
+_WEEK_MIN_DAYS = 3
+
+
+def _active_weekdays(days: set[date]) -> set[int]:
+    """매체가 집행하는 요일 — 기록이 있는 주(週)들에서 그 요일의 절반 이상에 기록이 있는 요일.
+
+    - 비율로 본다: 주말 행 한 건(주말 프로모션·시간대 경계)으로 주말이 집행일이 되지 않게
+    - 기록이 있는 주만 센다: 매일 집행하다 몇 주 멈춘 매체의 쉰 주가 모든 요일을 깎아, 멈춘 날이
+      채워지지 않거나 다음 집행 요일로 밀리지 않게
+    - 집행이 3일 이상인 주만 센다: 멈춘 뒤에도 가끔 남는 0원 행(늦게 잡힌 전환 등) 하나가 쉰 주를
+      "기록이 있는 주"로 만들지 않게 (days 에는 실제로 집행한 날만 넘긴다)
+    - 기록이 2주보다 짧거나 그런 주가 없는 매체는 패턴을 말할 수 없어 모든 요일
+    """
+    if not days:
+        return set()
+    first, last = min(days), max(days)
+    if (last - first).days + 1 < _WEEKDAY_PATTERN_MIN_DAYS:
+        return set(range(7))
+    per_week = Counter(d - timedelta(days=d.weekday()) for d in days)  # 주의 월요일 → 집행일 수
+    weeks = {w for w, n in per_week.items() if n >= _WEEK_MIN_DAYS}
+    if not weeks:
+        return set(range(7))
+    days = {d for d in days if d - timedelta(days=d.weekday()) in weeks}
+    occurs = Counter(
+        wd for w in weeks for wd in range(7) if first <= w + timedelta(days=wd) <= last
+    )
+    counts = Counter(d.weekday() for d in days)
+    return {wd for wd in range(7) if 2 * counts[wd] >= occurs[wd]}
+
+
+def _zero_fill(
+    daily: dict[str, list[DailyMetrics]], account_days: Collection[date], last: date
+) -> dict[str, list[DailyMetrics]]:
+    """매체마다 행이 없는 날을 0으로 채운다 — 행이 없는 날은 집행이 없던 날이다(baseline.fill_daily
+    와 같은 규칙). 채우지 않으면 광고를 멈춘 며칠이 그냥 빠져, 광고비 요인의 "언제부터"가 잡히지
+    않거나 어긋난다.
+
+    채우는 범위는 계정 기록이 있다고 말할 수 있는 날만이다:
+    - 계정 첫 기록일부터 — 그 전 날을 0으로 채우면 데이터를 처음 올린 날이 "0원 → X" 시작일이 된다
+    - 계정 기록이 하나라도 있는 달만 — 통째로 안 올린 달(두 달 전과 비교할 때 가운데 달)은 0이 아니다
+    - 그 매체가 집행하는 요일만(_active_weekdays) — 평일에만 집행하는 매체의 주말을 0으로 채우면
+      매주 두 번의 0이 계단을 덮어 예산 변경일을 못 찾는다
+    - last 까지 — 그 뒤 기록은 버린다(늦게 올라온 매체와 맞춤)
+    """
+    if not account_days:
+        return {media: [] for media in daily}
+    first = min(account_days)
+    months = {(d.year, d.month) for d in account_days}
+    span = [
+        first + timedelta(days=k)
+        for k in range((last - first).days + 1)
+        if ((first + timedelta(days=k)).year, (first + timedelta(days=k)).month) in months
+    ]
+    out: dict[str, list[DailyMetrics]] = {}
+    for media, days in daily.items():
+        by_day = {d.day: d for d in days}
+        weekdays = _active_weekdays({d.day for d in days if d.cost > 0 or d.imp > 0})
+        out[media] = [
+            by_day.get(d, DailyMetrics(day=d))
+            for d in span
+            if d in by_day or d.weekday() in weekdays
+        ]
     return out
 
 
@@ -380,13 +464,23 @@ class AnalysisService:
         self.breakdown_enabled = breakdown_enabled
 
     @cached_property
-    def usual_revenue_media(self) -> frozenset[str]:
-        """평소 매출이 잡히는 매체 — 전 기간 월별 매출로 판정한다(A9).
+    def _usual_revenue_cache(self) -> dict[tuple[int, int], frozenset[str]]:
+        return {}
+
+    def usual_revenue_media(self, year: int, month: int) -> frozenset[str]:
+        """평소 매출이 잡히는 매체 — year-month 리포트 달까지의 월별 매출로 판정한다(A9).
 
         한 달만 보고는 "매출 0원"과 "매출 열을 안 모은 달"을 가릴 수 없어서, 이 목록이
-        분해의 "매출 미수집" 판정 근거가 된다. 인스턴스(= 요청) 하나에서 한 번만 읽는다.
+        분해의 "매출 미수집" 판정 근거가 된다. 리포트 달 이후는 보지 않는다 — 기능 B 와 같은
+        범위. 인스턴스(= 요청) 하나에서 리포트 달마다 한 번만 읽는다.
         """
-        return usual_revenue_media(_query_monthly_revenue(self.db, self.company_id))
+        key = (year, month)
+        if key not in self._usual_revenue_cache:
+            end = month_bounds(year, month)[1]
+            self._usual_revenue_cache[key] = usual_revenue_media(
+                _query_monthly_revenue(self.db, self.company_id, end)
+            )
+        return self._usual_revenue_cache[key]
 
     def breakdown(
         self, year: int, month: int, base_year: int, base_month: int
@@ -398,7 +492,7 @@ class AnalysisService:
         result = build_breakdown(
             _query_kpis(self.db, base_year, base_month, self.company_id),
             _query_kpis(self.db, year, month, self.company_id),
-            self.usual_revenue_media,
+            self.usual_revenue_media(year, month),
         )
         return self._with_change_starts(result, year, month, base_year, base_month)
 
@@ -415,7 +509,17 @@ class AnalysisService:
         media = top_cell_media(breakdown)
         if window is None or not media:
             return breakdown
-        daily = _query_daily(self.db, self.company_id, media, *window)
+        # 0으로 채우는 끝은 계정 합계를 믿을 수 있는 마지막 날까지 — 한 매체만 늦게 올라왔을 때
+        # 그 며칠이 "일 광고비 → 0원"이라는 거짓 시작일이 되지 않게(기능 B 와 같은 기준)
+        data_end = account_data_end(self.db, self.company_id)
+        if data_end is None:
+            return breakdown
+        last = min(data_end, window[1] - timedelta(days=1))
+        daily = _zero_fill(
+            _query_daily(self.db, self.company_id, media, *window),
+            _account_days(self.db, self.company_id, window[0], last),
+            last,
+        )
         return attach_change_starts(breakdown, daily)
 
     def available_periods(self) -> list[tuple[int, int]]:
@@ -621,7 +725,7 @@ class AnalysisService:
             yoy_is_exact=yoy_is_exact,
             breakdown=(
                 self._with_change_starts(
-                    build_breakdown(prev_map, curr_map, self.usual_revenue_media),
+                    build_breakdown(prev_map, curr_map, self.usual_revenue_media(curr_year, curr_month)),
                     curr_year,
                     curr_month,
                     prev_year,
@@ -631,7 +735,7 @@ class AnalysisService:
                 else None
             ),
             yoy_breakdown=(
-                build_breakdown(yoy_map, curr_map, self.usual_revenue_media)
+                build_breakdown(yoy_map, curr_map, self.usual_revenue_media(curr_year, curr_month))
                 if self.breakdown_enabled
                 else None
             ),
