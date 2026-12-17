@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 from datetime import date, timedelta
 
+from app.core.clock import local_today
 from app.core.settings import settings
 from app.services.rank.base import RankObservation, RankProviderError
 from app.services.rank.naver_client import ERR_BAD_REQUEST, NaverSearchAdClient
@@ -139,7 +140,7 @@ class NaverRankProvider:
 
         day = target_date.isoformat()
         use_breakdown = (
-            (date.today() - target_date)
+            (local_today() - target_date)
             <= timedelta(days=settings.NAVER_BREAKDOWN_MAX_AGE_DAYS)
         )
         result: dict[str, list[dict]] = {}

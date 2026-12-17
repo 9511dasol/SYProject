@@ -111,3 +111,45 @@ def test_monthly_report_month_is_computed_in_local_time(monkeypatch):
 
     assert (captured["curr_year"], captured["curr_month"]) == (2025, 12)
     assert (captured["prev_year"], captured["prev_month"]) == (2025, 11)
+
+
+# ── "오늘"·"전일"의 날짜 기준 ────────────────────────────────────────────────
+
+
+def _freeze_utc(monkeypatch, utc_moment):
+    """app.core.clock 이 보는 현재 시각을 고정한다(컨테이너 시계 = UTC)."""
+    from datetime import datetime as real_datetime
+
+    import app.core.clock as clock
+
+    class _Frozen(real_datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return utc_moment.astimezone(tz) if tz else utc_moment.replace(tzinfo=None)
+
+    monkeypatch.setattr(clock, "datetime", _Frozen)
+
+
+def test_rank_collection_at_8am_kst_targets_yesterday_in_korea(monkeypatch):
+    """크론은 한국 08시(= UTC 전날 23시)에 돈다. UTC 날짜로 "전일"을 구하면 그저께가 된다."""
+    from datetime import date, datetime, timezone
+
+    from app.core.clock import local_today
+    from app.services.rank.collector import default_target_date
+
+    _freeze_utc(monkeypatch, datetime(2026, 12, 16, 23, 0, tzinfo=timezone.utc))
+    assert local_today() == date(2026, 12, 17)
+    assert default_target_date() == date(2026, 12, 16)  # 예전: 2026-12-15
+
+
+def test_excel_base_date_and_report_month_use_korean_today(monkeypatch):
+    """12월 1일 08시(한국)에 11월 리포트를 뽑으면 끝난 달 — 기준일은 12-01 이다."""
+    from datetime import date, datetime, timezone
+
+    import app.main as main
+    from app.services.excel_service import _base_date
+
+    _freeze_utc(monkeypatch, datetime(2026, 11, 30, 23, 0, tzinfo=timezone.utc))
+    assert main._local_today() == date(2026, 12, 1)
+    assert _base_date(2026, 11) == date(2026, 12, 1)
+    assert _base_date(2026, 12) == date(2026, 12, 1)  # 진행 중인 달은 오늘

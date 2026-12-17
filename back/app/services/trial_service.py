@@ -21,6 +21,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from sqlalchemy.orm import Session
 
 from app.core.security import hash_password
+from app.core.clock import local_today
 from app.core.settings import settings
 from app.models.ai_tool_usage_log_model import AIToolUsageLog
 from app.models.ai_usage_budget_model import AIUsageBudget
@@ -67,7 +68,7 @@ def _seed_sample_data(db: Session, company_id: int) -> int:
     문제가 생겼을 때 재현할 수 없다).
     """
     media = ("네이버SA", "카카오SA", "구글SA")
-    today = date.today()
+    today = local_today()
     months: list[tuple[int, int]] = []
     year, month = today.year, today.month
     for _ in range(max(1, settings.TRIAL_SAMPLE_MONTHS)):
@@ -135,7 +136,7 @@ def _seed_sample_rank_watches(
     """
     # 전일까지만 쌓는다 — 실제 수집이 전일 확정치 기준이라, 오늘 자 행이 있으면
     # 체험 화면만 운영과 다른 모습이 된다.
-    last_day = date.today() - timedelta(days=1)
+    last_day = local_today() - timedelta(days=1)
     now = datetime.now(timezone.utc)
     watch_count = 0
     snapshot_count = 0

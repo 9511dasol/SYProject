@@ -7,7 +7,7 @@
 import base64
 import hashlib
 import hmac
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import create_engine
@@ -28,11 +28,12 @@ from app.services.rank.naver_client import (
     NaverSearchAdClient,
     _classify,
 )
+from app.core.clock import local_today
 from app.services.rank.naver_provider import NaverRankProvider
 
 # 고정 날짜로 두면 디바이스 분리 허용 창(최근 N일)을 벗어나는 순간부터 테스트가
-# 달력에 따라 깨진다 — 수집 기본값과 같은 "전일"로 둔다.
-TARGET = date.today() - timedelta(days=1)
+# 달력에 따라 깨진다 — 수집 기본값과 같은 "전일"(한국 날짜)로 둔다.
+TARGET = local_today() - timedelta(days=1)
 
 
 @pytest.fixture
@@ -197,10 +198,10 @@ def test_old_dates_skip_device_breakdown():
     client = FakeClient(stats_rows=[])
     provider = _provider(client)
 
-    provider.fetch_for_ids(["nkw-1"], date.today() - timedelta(days=1))
+    provider.fetch_for_ids(["nkw-1"], local_today() - timedelta(days=1))
     assert client.last_breakdown == "pcMblTp"
 
-    provider.fetch_for_ids(["nkw-1"], date.today() - timedelta(days=30))
+    provider.fetch_for_ids(["nkw-1"], local_today() - timedelta(days=30))
     assert client.last_breakdown is None
 
 
@@ -230,7 +231,7 @@ def test_rejected_breakdown_falls_back_to_combined():
     settings.NAVER_STATS_CHUNK = 1
     try:
         result = _provider(client).fetch_for_ids(
-            ["nkw-1", "nkw-2"], date.today() - timedelta(days=1)
+            ["nkw-1", "nkw-2"], local_today() - timedelta(days=1)
         )
     finally:
         settings.NAVER_STATS_CHUNK = original
@@ -245,7 +246,7 @@ def test_non_breakdown_errors_still_propagate():
     """폴백은 '분리 거부'에만 적용된다 — 인증 실패까지 삼키면 원인이 사라진다."""
     client = FakeClient(fail=RankProviderError(ERR_AUTH, "인증 실패"))
     with pytest.raises(RankProviderError) as exc:
-        _provider(client).fetch_for_ids(["nkw-1"], date.today() - timedelta(days=1))
+        _provider(client).fetch_for_ids(["nkw-1"], local_today() - timedelta(days=1))
     assert exc.value.code == ERR_AUTH
 
 

@@ -5,7 +5,7 @@
 정리 잡이 기업째 지운다 — 그 전체 수명주기를 여기서 고정한다.
 """
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -228,7 +228,9 @@ def test_trial_sandbox_seeds_rank_watches_with_history(client, session_factory):
     assert {s.source for s in snapshots} == {"upload"}
     # 전일까지만 — 실제 수집이 전일 확정치 기준이라, 오늘 자 행이 있으면 체험 화면만
     # 운영과 다른 모습이 된다.
-    assert max(s.stat_date for s in snapshots) == date.today() - timedelta(days=1)
+    from app.core.clock import local_today
+
+    assert max(s.stat_date for s in snapshots) == local_today() - timedelta(days=1)
     db.close()
 
 

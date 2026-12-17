@@ -45,6 +45,8 @@ from pathlib import Path
 import openpyxl
 import pandas as pd
 
+from app.core.clock import local_today
+
 TEMPLATE_PATH = Path(__file__).resolve().parent.parent / "assets" / "report_template.xlsx"
 
 # 템플릿 시트 이름의 기간 자리표시자 — reset_report_template.py 와 같은 값이어야 한다.
@@ -237,7 +239,7 @@ def _base_date(year: int, month: int) -> date:
     끝난 달은 그 달의 마지막 날 다음 날을, 진행 중인 달은 오늘을 기준으로 삼는다 —
     같은 달을 언제 뽑아도 같은 파일이 나온다.
     """
-    return min(date.today(), _next_month_first(year, month))
+    return min(local_today(), _next_month_first(year, month))
 
 
 def _aggregate_value(totals: dict | None, field: str) -> float:

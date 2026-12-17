@@ -1,8 +1,7 @@
 import logging
 import time
 from contextlib import asynccontextmanager
-from datetime import date, datetime
-from zoneinfo import ZoneInfo
+from datetime import date
 
 from apscheduler.executors.pool import ThreadPoolExecutor
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -13,6 +12,7 @@ from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
 from app.core.bff_auth import EXEMPT_PATHS as BFF_EXEMPT_PATHS
+from app.core.clock import local_today
 from app.core.bff_auth import bff_secret_required, has_valid_bff_secret
 from app.core import chunked_upload
 from app.core.database import SessionLocal
@@ -86,7 +86,7 @@ scheduler = AsyncIOScheduler(
 
 def _local_today() -> date:
     """크론과 같은 시간대의 오늘 — 컨테이너는 UTC 라 date.today() 는 하루 어긋날 수 있다."""
-    return datetime.now(ZoneInfo(settings.SCHEDULER_TIMEZONE)).date()
+    return local_today()
 
 # 관리자 페이지 "기능 플래그" 기본값 — key: (기본값, 설명)
 _DEFAULT_FEATURE_FLAGS: dict[str, tuple[str, str]] = {

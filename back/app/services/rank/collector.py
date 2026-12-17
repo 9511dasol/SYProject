@@ -18,6 +18,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
 
+from app.core.clock import local_today
 from app.core.settings import settings
 from app.models.keyword_watch_model import KeywordWatch
 from app.repositories.keyword_watch_repo import KeywordWatchRepository
@@ -72,8 +73,12 @@ def _needs_resolution(watch: KeywordWatch, now: datetime) -> bool:
 
 
 def default_target_date() -> date:
-    """전일 — 당일 통계는 아직 확정되지 않았다."""
-    return date.today() - timedelta(days=1)
+    """전일(한국 날짜 기준) — 당일 통계는 아직 확정되지 않았다.
+
+    date.today() 는 컨테이너(UTC) 날짜라 한국 08시 수집 때 아직 어제여서, 전일이 아니라
+    그저께가 된다(local_today 참고).
+    """
+    return local_today() - timedelta(days=1)
 
 
 def collect_ranks(
