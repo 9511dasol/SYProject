@@ -91,6 +91,8 @@ class Decomposition(BaseModel):
     target: Target
     reason: TargetReason | None = None
     notice: str | None = None  # 전환수 기준으로 바꾼 경우 화면 안내 문구
+    # 비교 기준 달 자체가 평소 범위 밖이었을 때의 안내(A12) — 기능 B 가 켜져 있을 때만 채운다
+    base_note: str | None = None
     not_collected_media: list[str] = []  # 매출 미수집으로 판정된 매체
     prev_total: float
     curr_total: float

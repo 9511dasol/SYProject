@@ -557,3 +557,158 @@ def test_a_weekday_account_starting_after_a_weekend_has_a_full_first_month():
     assert partial_months(_totals(wk), date(2025, 5, 30)) == frozenset()
     daily = _daily(date(2025, 2, 10), date(2025, 5, 31))
     assert partial_months(_totals(daily), date(2025, 5, 31)) == {(2025, 2)}
+
+
+# ── 비교 기준 달이 평소 범위 밖 (A12) ────────────────────────────────────────
+
+
+def _seed_bump(
+    session_factory,
+    bump_from: date | None = date(2026, 9, 1),
+    bump_to: date | None = date(2026, 9, 10),
+    *,
+    start: date = date(2026, 4, 1),
+    end: date = date(2026, 11, 1),
+    factor: float = 1.8,
+    revenue: bool = True,
+) -> None:
+    """일별 기록. [bump_from, bump_to] 동안만 매출(revenue=False 면 클릭 → 전환수)을 factor 배.
+
+    기본값은 2026-10 카드의 9월 모양 — 9월 첫 열흘만 높았던 달.
+    """
+    rng = random.Random(2)
+    db = session_factory()
+    d = start
+    while d < end:
+        w = WEEKLY[d.weekday()]
+        bump = factor if bump_from and bump_from <= d <= bump_to else 1
+        db.add(
+            _row(
+                d,
+                1_100_000 * w * rng.gauss(1, 0.05),
+                4_000 * w * rng.gauss(1, 0.05) * (1 if revenue else bump),
+                8_000_000 * w * rng.gauss(1, 0.05) * bump if revenue else 0,
+            )
+        )
+        d += timedelta(days=1)
+    db.commit()
+    db.close()
+
+
+def _enable_both(session_factory, usual_range: str = "true") -> None:
+    db = session_factory()
+    db.add(SystemSetting(key="is_usual_range_enabled", value=usual_range, description="기능 B"))
+    db.add(SystemSetting(key="is_change_factor_enabled", value="true", description="기능 A"))
+    db.commit()
+    db.close()
+
+
+def _decomp(client, key: str = "compare_mom", year: int = 2026, month: int = 10) -> dict:
+    return _summary(client, year, month)[key]["decomposition"]
+
+
+def test_card_says_when_the_base_month_was_above_its_usual_range(client, session_factory):
+    _seed_bump(session_factory)
+    _enable_both(session_factory)
+    d = _decomp(client)
+
+    assert d["change"] < 0  # 9월이 높았으니 10월은 "하락"으로 나온다
+    note = d["base_note"]
+    assert note.startswith("비교 기준 달(26년 9월)은 9월 1일 ~ 9월 ")
+    assert "매출이 평소보다 높았습니다" in note
+    assert note.endswith("이번 하락의 일부는 기준 달이 평소보다 높았던 탓일 수 있습니다.")
+
+
+def test_no_base_note_when_the_base_month_was_usual(client, session_factory):
+    _seed_bump(session_factory, None, None)
+    _enable_both(session_factory)
+    assert _decomp(client)["base_note"] is None
+
+
+def test_no_base_note_when_usual_range_is_off(client, session_factory):
+    _seed_bump(session_factory)
+    _enable_both(session_factory, usual_range="false")
+    d = _decomp(client)
+    assert d is not None and d["base_note"] is None
+
+
+def test_a_rise_that_ended_before_the_base_month_is_not_blamed_on_it(client, session_factory):
+    """8월 말에 끝난 상승은 7일 평균 때문에 9월 첫 며칠까지 사건으로 이어진다 — 그 꼬리로
+    "9월이 높았다"고 하지 않는다 (9월 배지는 그 꼬리를 그대로 보여 준다)."""
+    _seed_bump(session_factory, date(2026, 8, 10), date(2026, 8, 31))
+    _enable_both(session_factory)
+
+    sep = _by_metric(_summary(client, 2026, 9))["revenue"]
+    assert sep["status"] == "out"  # 사건은 9월과 겹친다
+    assert date.fromisoformat(sep["events"][-1]["end"]) >= date(2026, 9, 1)
+    assert _decomp(client)["base_note"] is None
+
+
+def test_a_lower_tail_from_the_month_before_does_not_set_the_direction(client, session_factory):
+    _seed_bump(session_factory, date(2026, 8, 10), date(2026, 8, 31), factor=0.4)
+    _enable_both(session_factory)
+    assert _decomp(client)["base_note"] is None
+
+
+def test_no_causal_sentence_while_the_report_month_is_in_progress(client, session_factory):
+    """10월이 15일치뿐이면 "하락"은 대부분 아직 안 지난 날 때문이다 — 기준 달 탓이라고 하지 않는다."""
+    _seed_bump(session_factory, end=date(2026, 10, 16))
+    _enable_both(session_factory)
+    d = _decomp(client)
+
+    assert d["change"] < 0
+    assert d["base_note"].startswith("비교 기준 달(26년 9월)은 9월 1일")
+    assert d["base_note"].endswith("기준 달이 평소와 달랐다는 점을 함께 보세요.")
+
+
+def test_yoy_card_judges_the_same_month_last_year(client, session_factory):
+    """전년 동월(25년 10월)만 높았던 경우 — 전년 동월 비교에만 안내, 전월 비교에는 없다."""
+    _seed_bump(
+        session_factory,
+        date(2025, 10, 1),
+        date(2025, 10, 12),
+        start=date(2025, 6, 1),
+    )
+    _enable_both(session_factory)
+    body = _summary(client, 2026, 10)
+
+    assert body["compare_mom"]["decomposition"]["base_note"] is None
+    note = body["compare_yoy"]["decomposition"]["base_note"]
+    assert note.startswith("비교 기준 달(25년 10월)은 10월 1일 ~ 10월 ")
+    assert "매출이 평소보다 높았습니다" in note
+
+
+def test_conversion_based_card_judges_conversions(client, session_factory):
+    """매출을 모으지 않는 계정은 전환수로 분해한다 — 기준 달도 전환수로 판정한다."""
+    _seed_bump(session_factory, revenue=False)
+    _enable_both(session_factory)
+    d = _decomp(client)
+
+    assert d["target"] == "conversions"
+    assert "전환수가 평소보다 높았습니다" in d["base_note"]
+
+
+def test_base_note_wording():
+    from app.services.insight.wording import base_month_text
+    from app.services.usual_range_service import BaseMonthSpan
+
+    up = BaseMonthSpan(date(2026, 9, 1), date(2026, 9, 9), 1)
+    down = BaseMonthSpan(date(2026, 9, 20), date(2026, 9, 25), -1)
+
+    # 방향이 맞으면 "일부는 그 탓" — 높았던 달에서 하락, 낮았던 달에서 상승
+    assert base_month_text("revenue", "26년 9월", [up], -1) == (
+        "비교 기준 달(26년 9월)은 9월 1일 ~ 9월 9일 매출이 평소보다 높았습니다. "
+        "이번 하락의 일부는 기준 달이 평소보다 높았던 탓일 수 있습니다."
+    )
+    assert base_month_text("total_conv", "26년 9월", [down], 1) == (
+        "비교 기준 달(26년 9월)은 9월 20일 ~ 9월 25일 전환수가 평소보다 낮았습니다. "
+        "이번 상승의 일부는 기준 달이 평소보다 낮았던 탓일 수 있습니다."
+    )
+    # 방향이 맞지 않거나 섞이거나 이번 달이 진행 중이면 설명하지 않고 사실만
+    neutral = "기준 달이 평소와 달랐다는 점을 함께 보세요."
+    assert base_month_text("revenue", "26년 9월", [up], 1).endswith(neutral)
+    assert base_month_text("revenue", "26년 9월", [up], -1, in_progress=True).endswith(neutral)
+    both = base_month_text("revenue", "26년 9월", [up, down], -1)
+    assert "9월 1일 ~ 9월 9일 매출이 평소보다 높았고, 9월 20일 ~ 9월 25일 매출이 평소보다 낮았습니다" in both
+    assert both.endswith(neutral)
+    assert "(그 밖에 1건)" in base_month_text("revenue", "26년 9월", [up, down, up], -1)

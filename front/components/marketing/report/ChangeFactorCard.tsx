@@ -91,6 +91,8 @@ export default function ChangeFactorCard({
       </div>
 
       <div className="rounded-xl border border-border bg-surface-2/40 px-4 py-4 space-y-4">
+        {/* 비교 기준 달 자체가 평소 범위 밖이었다는 안내(A12) — 증감을 읽기 전에 봐야 해서 첫 줄 */}
+        {d.base_note && <Alert tone="info">{d.base_note}</Alert>}
         {d.notice && (
           <Alert tone="info">
             {d.notice}

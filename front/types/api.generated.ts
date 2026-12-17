@@ -2526,6 +2526,8 @@ export interface components {
          * @description 비교 달 → 대상 달 증감의 기여도 분해(기능 A). cells 의 amount 합 = change.
          */
         Decomposition: {
+            /** Base Note */
+            base_note?: string | null;
             /** Cells */
             cells: components["schemas"]["DecompositionCell"][];
             /** Change */

@@ -27,6 +27,8 @@ from sqlalchemy.orm import Session
 from app.models.marketing_model import MarketingData, month_bounds, total_conv_expr
 from app.services.insight.baseline import (
     DAILY_MARK_Z,
+    SMOOTH_DAYS,
+    SUSTAIN_Z,
     WINDOW_DAYS,
     Event,
     build_baseline,
@@ -243,9 +245,29 @@ def _after_last_uncollected(
     return month_bounds(*max(before))[1]
 
 
+def _range_days(
+    daily: list[DailyTotal],
+    metric: str,
+    year: int,
+    month: int,
+    revenue_not_collected: Collection[YearMonth],
+) -> list[tuple[date, float]] | None:
+    """metric_range 가 판정하는 일별 계열 (그 달 말까지, 날짜 빈칸은 0). 매출인데 그 달이 매출
+    미수집이면 None — 판정하지 않는다."""
+    start, end = month_bounds(year, month)
+    lo = start - timedelta(DETECTION_LOOKBACK_DAYS)
+    if metric == "revenue":
+        if (year, month) in revenue_not_collected:
+            return None
+        clean_from = _after_last_uncollected(year, month, revenue_not_collected)
+        if clean_from is not None:
+            lo = max(lo, clean_from)
+    return fill_daily([(t.day, getattr(t, metric)) for t in daily if lo <= t.day < end])
+
+
 def metric_range(
     daily: list[DailyTotal],
-    metric: RangeMetric,
+    metric: RangeMetric | Literal["total_conv"],
     year: int,
     month: int,
     *,
@@ -260,15 +282,9 @@ def metric_range(
     합계 일별 계열은 날짜가 이어져야 해서(요일 보정·7일 창) 중간 날만 뺄 수 없다.
     """
     start, end = month_bounds(year, month)
-    lo = start - timedelta(DETECTION_LOOKBACK_DAYS)
-    if metric == "revenue":
-        if (year, month) in revenue_not_collected:
-            return MetricRange(metric=metric, status="insufficient", events=(), last_scored=None)
-        clean_from = _after_last_uncollected(year, month, revenue_not_collected)
-        if clean_from is not None:
-            lo = max(lo, clean_from)
-    series = [(t.day, getattr(t, metric)) for t in daily if lo <= t.day < end]
-    days = fill_daily(series)
+    days = _range_days(daily, metric, year, month, revenue_not_collected)
+    if days is None:
+        return MetricRange(metric=metric, status="insufficient", events=(), last_scored=None)  # type: ignore[arg-type]
     # 데이터가 끝난 뒤(진행 중인 달의 남은 날)는 0으로 채우지 않는다 — fill_daily 는 마지막
     # 기록일까지만 채운다
     scored = [d for d, _ in weekly_z(days) if start <= d < end]
@@ -282,7 +298,7 @@ def metric_range(
         )
     events = tuple(e for e in detect_events(days) if e.start < end and e.end >= start)
     return MetricRange(
-        metric=metric,
+        metric=metric,  # type: ignore[arg-type]  # 비교 기준 달 판정(A12)은 전환수도 본다
         status="out" if events else "in",
         events=events,
         last_scored=scored[-1],
@@ -473,3 +489,59 @@ def seasonal_adjustments(
         if result is not None:
             out[metric] = result
     return out
+
+
+
+# ── 비교 기준 달 (A12) ───────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True, slots=True)
+class BaseMonthSpan:
+    """비교 기준 달 안에서 평소 범위를 벗어난 구간 하나 — 그 달 안으로 자른 날짜."""
+
+    start: date
+    end: date
+    direction: int  # +1 높음 · -1 낮음
+
+
+def base_month_spans(
+    daily: list[DailyTotal],
+    target: Literal["revenue", "conversions"],
+    year: int,
+    month: int,
+    *,
+    revenue_not_collected: Collection[YearMonth] = (),
+) -> tuple[BaseMonthSpan, ...]:
+    """비교 기준 달(전월·전년 동월)에 분해 대상 지표가 평소 범위를 벗어난 구간들 (오래된 순).
+
+    기여도 분해는 "기준 달 → 이번 달" 차이를 나눌 뿐이라, 기준 달 자체가 평소보다 높았으면
+    이번 달이 평소대로여도 "하락"으로 읽힌다(2026-10 카드: 9월이 높았던 달). 기준 달의 KPI
+    배지와 같은 사건 판정(metric_range)을 쓰되 **기준 달 안의 날로 판정된** 사건만 남긴다:
+
+    사건 판정은 7일 평균이라, 앞달에 끝난 사건도 7일 창에 앞달 날이 남는 동안(기준 달 첫
+    엿새) 이어진 것으로 나온다. 그 꼬리를 "기준 달이 높았다"로 읽으면 평범한 달을 탓하고,
+    앞달이 낮았으면 방향까지 거꾸로 말하게 된다. 그래서 7일 창이 통째로 기준 달 안에 드는 날
+    (7일째부터) 중 하루라도 같은 방향으로 판정 기준(|z| ≥ SUSTAIN_Z)을 넘은 사건만 남긴다.
+    하루 값 기준(차트 띠)으로 세면 9월처럼 며칠에 걸쳐 완만하게 높은 달을 놓친다.
+
+    매출은 매출 미수집 규칙(B10)을, 전환수 기준 분해면 전환수를 본다. revenue_not_collected 는
+    기준 달 말까지의 기록으로 판정한 것을 넘겨야 그 달 배지와 같은 판정이 된다.
+    판정할 기록이 모자라면(기록 첫 달·미수집 달) 빈 튜플 — 안내하지 않는다.
+    """
+    metric = "revenue" if target == "revenue" else "total_conv"
+    r = metric_range(daily, metric, year, month, revenue_not_collected=revenue_not_collected)
+    if r.status != "out":
+        return ()
+    days = _range_days(daily, metric, year, month, revenue_not_collected)
+    if days is None:
+        return ()
+    start, end = month_bounds(year, month)
+    last = end - timedelta(days=1)
+    own_from = start + timedelta(days=SMOOTH_DAYS - 1)  # 7일 창이 통째로 이 달 안에 드는 첫날
+    z = weekly_z(days)
+    out = []
+    for e in r.events:
+        lo, hi = max(e.start, own_from), min(e.end, last)
+        if any(lo <= d <= hi and v * e.direction >= SUSTAIN_Z for d, v in z):
+            out.append(BaseMonthSpan(max(e.start, start), min(e.end, last), e.direction))
+    return tuple(out)

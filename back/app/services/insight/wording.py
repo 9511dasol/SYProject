@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 from decimal import ROUND_HALF_UP, Decimal
 from collections.abc import Callable, Sequence
+from typing import Protocol
 from datetime import date
 
 from app.services.insight.baseline import Event
@@ -180,6 +181,12 @@ METRIC_NAMES: dict[str, str] = {
 }
 
 
+class BaseMonthSpanLike(Protocol):
+    start: date
+    end: date
+    direction: int
+
+
 def usual_range_text(status: str, events: Sequence[Event], ongoing: Callable[[Event], bool]) -> str:
     """KPI 배지 옆 한 줄 — "11월 18일부터 평소보다 높음" · "평소 범위 안" · "기록 부족".
 
@@ -196,6 +203,42 @@ def usual_range_text(status: str, events: Sequence[Event], ongoing: Callable[[Ev
         text = f"{day_text(e.start)} ~ {day_text(e.end)} 평소보다 {'높았음' if e.direction > 0 else '낮았음'}"
     return text if len(events) == 1 else f"{text} (이 달 {len(events)}건)"
 
+
+
+def base_month_text(
+    metric: str,
+    base_label: str,
+    spans: Sequence[BaseMonthSpanLike],
+    change: float,
+    *,
+    in_progress: bool = False,
+) -> str:
+    """ "비교 기준 달(26년 9월)은 9월 1일 ~ 9월 9일 매출이 평소보다 높았습니다. 이번
+    하락의 일부는 기준 달이 평소보다 높았던 탓일 수 있습니다."
+
+    spans: 기준 달 안으로 자른 구간들(오래된 순, usual_range_service.base_month_spans). 두 건까지
+    날짜를 적고 나머지는 건수로 줄인다.
+    "일부는 그 탓"은 기준 달이 한 방향으로만 벗어났고 이번 변화가 그 반대 방향일 때만 붙인다 —
+    방향이 맞지 않으면 그런 설명이 되지 않는다. 이번 달이 아직 진행 중이면(in_progress) 붙이지
+    않는다: 그때의 "하락"은 대부분 아직 안 지난 날 때문이다.
+    """
+    name = METRIC_NAMES[metric]
+    parts = [
+        f"{day_text(sp.start)} ~ {day_text(sp.end)} {name}{'가' if metric == 'total_conv' else '이'} "
+        f"평소보다 {'높았' if sp.direction > 0 else '낮았'}"
+        for sp in spans[:2]
+    ]
+    text = f"비교 기준 달({base_label})은 {'고, '.join(parts)}습니다"
+    if len(spans) > 2:
+        text += f" (그 밖에 {len(spans) - 2}건)"
+    directions = {sp.direction for sp in spans}
+    if not in_progress and len(directions) == 1 and change != 0:
+        up = directions.pop() > 0
+        if up and change < 0:
+            return f"{text}. 이번 하락의 일부는 기준 달이 평소보다 높았던 탓일 수 있습니다."
+        if not up and change > 0:
+            return f"{text}. 이번 상승의 일부는 기준 달이 평소보다 낮았던 탓일 수 있습니다."
+    return f"{text}. 기준 달이 평소와 달랐다는 점을 함께 보세요."
 
 TEMPLATE_HELPERS = {
     "amount_text": amount_text,

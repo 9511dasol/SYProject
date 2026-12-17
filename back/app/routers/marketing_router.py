@@ -64,8 +64,11 @@ from app.services.report_formats import detect as detect_report_format
 from app.services.llm import build_llm
 from app.services.mail import MailSendError, build_mail_sender, mail_config_error
 from app.services.marketing_service import FileEntry, MarketingService
+from app.services.insight.wording import base_month_text
 from app.services.usual_range_service import (
     account_data_end,
+    partial_months,
+    base_month_spans,
     query_daily_totals,
     query_revenue_not_collected_months,
     seasonal_adjustments,
@@ -949,7 +952,9 @@ def get_summary(
         # 평소 범위·계절 보정(기능 B) — 계정 전체만. 일별 이력 한 번 읽어 둘 다 계산한다.
         if is_feature_enabled(db, USUAL_RANGE_FLAG) and rows:
             with _isolated_analysis(db, "평소 범위·계절 보정", ctx.company_id) as failed:
-                _attach_usual_range(db, ctx.company_id, year, month, mom_year, mom_month, report_dict)
+                _attach_usual_range(
+                    db, ctx.company_id, year, month, mom_year, mom_month, report_dict
+                )
             if failed:
                 report_dict["usual_range"] = []
                 if report_dict["compare_mom"] is not None:
@@ -1018,6 +1023,30 @@ def _attach_usual_range(
                 data_end=data_end,
             ).items()
         ]
+
+    # 비교 기준 달 자체가 평소 범위 밖이었는지(A12) — "매출이 왜 변했나" 카드 첫 줄 안내.
+    # 안내 한 줄이라 실패해도 평소 범위·계절 보정은 그대로 둔다(따로 격리).
+    in_progress = (year, month) in partial_months(daily, data_end)
+    for key, base in (("compare_mom", (mom_year, mom_month)), ("compare_yoy", (year - 1, month))):
+        block = report_dict[key]
+        d = block.decomposition if block is not None else None
+        if d is None:
+            continue
+        with _isolated_analysis(db, "비교 기준 달 평소 범위", company_id):
+            spans = base_month_spans(
+                daily,
+                d.target,
+                *base,
+                # 기준 달 말까지의 기록으로 판정 — 그 달 리포트의 매출 배지와 같은 판정
+                revenue_not_collected=query_revenue_not_collected_months(
+                    db, company_id, month_bounds(*base)[1]
+                ),
+            )
+            if spans:
+                metric = "revenue" if d.target == "revenue" else "total_conv"
+                d.base_note = base_month_text(
+                    metric, block.label, spans, d.change, in_progress=in_progress
+                )
 
 
 @router.post("/comment", dependencies=[Depends(require_ai_budget)])
