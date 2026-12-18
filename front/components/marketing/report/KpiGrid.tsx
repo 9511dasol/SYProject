@@ -44,58 +44,65 @@ export default function KpiGrid({
 
   return (
     <>
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-        <KpiCard label="총 노출" value={fmt.num(total.impressions)} deltas={deltasOf('impressions')} />
-        <KpiCard
-          label="총 클릭"
-          value={fmt.num(total.clicks)}
-          deltas={deltasOf('clicks')}
-          usual={usual('clicks')}
-        />
-        <KpiCard label="CTR" value={fmt.pct(total.ctr)} deltas={deltasOf('ctr')} />
-        <KpiCard label="CPC" value={fmt.won(total.cpc)} deltas={deltasOf('cpc')} />
-        <KpiCard
-          label="총 광고비"
-          value={fmt.won(total.cost)}
-          deltas={deltasOf('cost')}
-          usual={usual('cost')}
-        />
-        <KpiCard label="총 전환수" value={fmt.dec(total.total_conv)} deltas={deltasOf('total_conv')} />
+      {/* 열 수는 창 너비가 아니라 이 격자의 너비로 정한다(컨테이너 쿼리) — 사이드바가 펼쳐진 1024px 창에서
+          격자가 714px 밖에 안 되는데 창 기준으로 6열이 되어 카드가 92px, 숫자("18,165,06")가 잘렸다.
+          6열은 카드(134px)가 열 자리 숫자를 담을 수 있는 864px(54rem)부터 — 사이드바를 편 1280px 창(격자 870px)도 6열 */}
+      <div className="@container">
+        <div className="grid grid-cols-2 @lg:grid-cols-3 @min-[54rem]:grid-cols-6 gap-3">
+          <KpiCard label="총 노출" value={fmt.num(total.impressions)} deltas={deltasOf('impressions')} />
+          <KpiCard
+            label="총 클릭"
+            value={fmt.num(total.clicks)}
+            deltas={deltasOf('clicks')}
+            usual={usual('clicks')}
+          />
+          <KpiCard label="CTR" value={fmt.pct(total.ctr)} deltas={deltasOf('ctr')} />
+          <KpiCard label="CPC" value={fmt.won(total.cpc)} deltas={deltasOf('cpc')} />
+          <KpiCard
+            label="총 광고비"
+            value={fmt.won(total.cost)}
+            deltas={deltasOf('cost')}
+            usual={usual('cost')}
+          />
+          <KpiCard label="총 전환수" value={fmt.dec(total.total_conv)} deltas={deltasOf('total_conv')} />
+        </div>
       </div>
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-        {/* 전환율은 기간 비교 표(COMPARE_METRICS)에 없는 지표라 증감 칩을 여기서 만든다 */}
-        <KpiCard
-          label="전환율"
-          value={fmt.pct(convRate)}
-          deltas={
-            mom || yoy ? (
-              <>
-                {mom && (
-                  <DeltaChip name="전월" delta={metricDelta(convRate, convRateOf(mom), 'up-good', true)} />
-                )}
-                {yoy && (
-                  <DeltaChip name="전년" delta={metricDelta(convRate, convRateOf(yoy), 'up-good', true)} />
-                )}
-              </>
-            ) : undefined
-          }
-          usual={usual('cvr')}
-        />
-        <KpiCard label="회원가입" value={fmt.dec(total.signup)} deltas={deltasOf('signup')} />
-        <KpiCard label="구매완료" value={fmt.dec(total.purchase)} deltas={deltasOf('purchase')} />
-        <KpiCard
-          label="구매매출"
-          value={fmt.won(total.revenue)}
-          deltas={deltasOf('revenue')}
-          usual={usual('revenue')}
-        />
-        <KpiCard
-          label="ROAS"
-          value={fmt.pct(total.roas)}
-          deltas={deltasOf('roas')}
-          warning={roasWarning}
-          usual={usual('roas')}
-        />
+      <div className="@container">
+        <div className="grid grid-cols-2 @lg:grid-cols-3 @min-[54rem]:grid-cols-5 gap-3">
+          {/* 전환율은 기간 비교 표(COMPARE_METRICS)에 없는 지표라 증감 칩을 여기서 만든다 */}
+          <KpiCard
+            label="전환율"
+            value={fmt.pct(convRate)}
+            deltas={
+              mom || yoy ? (
+                <>
+                  {mom && (
+                    <DeltaChip name="전월" delta={metricDelta(convRate, convRateOf(mom), 'up-good', true)} />
+                  )}
+                  {yoy && (
+                    <DeltaChip name="전년" delta={metricDelta(convRate, convRateOf(yoy), 'up-good', true)} />
+                  )}
+                </>
+              ) : undefined
+            }
+            usual={usual('cvr')}
+          />
+          <KpiCard label="회원가입" value={fmt.dec(total.signup)} deltas={deltasOf('signup')} />
+          <KpiCard label="구매완료" value={fmt.dec(total.purchase)} deltas={deltasOf('purchase')} />
+          <KpiCard
+            label="구매매출"
+            value={fmt.won(total.revenue)}
+            deltas={deltasOf('revenue')}
+            usual={usual('revenue')}
+          />
+          <KpiCard
+            label="ROAS"
+            value={fmt.pct(total.roas)}
+            deltas={deltasOf('roas')}
+            warning={roasWarning}
+            usual={usual('roas')}
+          />
+        </div>
       </div>
     </>
   );

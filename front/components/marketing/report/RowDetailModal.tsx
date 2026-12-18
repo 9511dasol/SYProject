@@ -3,6 +3,7 @@ import Modal from '@/components/ui/Modal';
 import type { EnrichedRow } from '@/hooks/usePendingRows';
 import { MetricItem, PendingBadge } from './Badges';
 import { fmt } from './shared';
+import { mediaLabel as displayName } from '@/lib/marketingMeta';
 
 interface RowDetailModalProps {
   row: EnrichedRow;
@@ -37,7 +38,7 @@ export default function RowDetailModal({
       title={
         <>
           <span className="truncate">{row.date}</span>
-          <span className="text-xs font-normal text-fg-subtle shrink-0">{mediaLabel}</span>
+          <span className="text-xs font-normal text-fg-subtle shrink-0">{displayName(mediaLabel)}</span>
           {status && <PendingBadge type={status} />}
         </>
       }

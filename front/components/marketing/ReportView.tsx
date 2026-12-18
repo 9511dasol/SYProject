@@ -21,7 +21,7 @@ import { useToast } from '@/components/providers/ToastProvider';
 import { usePendingRows } from '@/hooks/usePendingRows';
 import { mergeDailyTotals, toTrendPoints } from '@/lib/chartData';
 import { updateComment } from '@/lib/marketingClient';
-import { MEDIA_ORDER, orderedMediaKeys } from '@/lib/marketingMeta';
+import { MEDIA_ORDER, mediaLabel, orderedMediaKeys } from '@/lib/marketingMeta';
 import { displayRowToForm, emptyRowForm, hasAnyMetric } from '@/lib/marketingMetrics';
 import type { MediaDailyRow, ReportData, RowFormData } from '@/types/marketing';
 
@@ -346,7 +346,7 @@ function MediaTabPanel({
     <div>
       <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
         <div className="flex items-center gap-2 flex-wrap">
-          <h3 className="text-sm font-medium text-fg-muted">{campaignType} 일별 데이터</h3>
+          <h3 className="text-sm font-medium text-fg-muted">{mediaLabel(campaignType)} 일별 데이터</h3>
           {addedCount > 0 && (
             <span className="badge badge-success">
               <i className="bx bx-plus text-[10px]" />신규 {addedCount}일

@@ -7,6 +7,7 @@ import type {
   UsualRangeMetric,
 } from '@/types/marketing';
 import { TARGET_NAMES, amountText, factorContribution } from './decomposition';
+import { mediaLabel } from '@/lib/marketingMeta';
 
 /**
  * 지표 상태에 따른 권장 액션 룰 엔진.
@@ -117,6 +118,27 @@ function convRate(s: MediaSummary): number {
   return s.clicks > 0 ? s.total_conv / s.clicks : 0;
 }
 
+/**
+ * CPC 를 움직이는 두 요인(노출 단가·클릭률) 가운데 매출을 끌어내린 것들 — 많이 끌어내린 순.
+ *
+ * CPC = 광고비 ÷ 클릭 = (광고비 ÷ 노출) ÷ (클릭 ÷ 노출) 이라 CPC 가 오른 까닭은 노출 단가가
+ * 올랐거나 클릭률이 떨어졌거나 둘 중 하나다. 원인은 **매체별 분해**(요약 탭 "매출이 왜 변했나"와
+ * 같은 값)로 고른다 — 계정 합계로 나누면 싼 디스플레이 노출과 비싼 검색 노출의 비중 변화가 섞여,
+ * 매체 안에서는 노출 단가가 올랐는데 합계로는 "노출 단가 -20%"처럼 반대로 나온다(2025-10 개발 DB).
+ * 분해가 없거나 두 요인 모두 매출을 끌어내리지 않았으면 빈 배열.
+ */
+function cpcDrags(d: Decomposition | null | undefined): { factor: 'imp_per_cost' | 'ctr'; label: string; amount: number }[] {
+  if (!d) return [];
+  const factors = [
+    { factor: 'imp_per_cost' as const, label: '노출 단가' },
+    { factor: 'ctr' as const, label: '클릭률' },
+  ];
+  return factors
+    .map((f) => ({ ...f, amount: factorContribution(d, f.factor) }))
+    .filter((f): f is typeof f & { amount: number } => f.amount !== null && amountText(f.amount, d.target).startsWith('-'))
+    .sort((a, b) => a.amount - b.amount);
+}
+
 /** 요약 탭 "액션 제안" — warn 먼저, 같은 심각도 안에서는 룰 정의 순서 */
 export function buildActionSuggestions(data: ReportData): ActionSuggestion[] {
   const out: ActionSuggestion[] = [];
@@ -166,18 +188,42 @@ export function buildActionSuggestions(data: ReportData): ActionSuggestion[] {
   }
 
   // ── CPC ───────────────────────────────────────────────────────────────────
+  // 원인은 매체별 분해에서 매출을 더 끌어내린 요인으로 고른다(cpcDrags). 클릭률이 원인인데 위 CTR
+  // 카드가 이미 떴으면 별도 카드를 만들지 않고 그 카드에 CPC 상승을 덧붙인다 — 같은 원인·같은
+  // 금액이 두 장의 "점검 필요"로 겹쳐 세지지 않게.
   if (mom && mom.cpc > 0 && total.cpc >= mom.cpc * CPC_SPIKE_RATIO) {
-    out.push({
-      severity: 'warn',
-      metric: 'CPC',
-      title: 'CPC 급등 — 입찰 경쟁 심화가 의심됩니다',
-      evidence:
-        `CPC ${won(total.cpc)} (전월 ${won(mom.cpc)}, +${(((total.cpc - mom.cpc) / mom.cpc) * 100).toFixed(1)}%)` +
-        // 입찰 경쟁은 "같은 돈으로 얻은 노출"(노출 단가)에 먼저 드러난다
-        impact(decomposition, 'imp_per_cost', '노출 단가'),
-      actions: ['키워드 입찰가 확인', '품질지수(광고 적합도) 점검', '고단가 키워드 노출 전략 재검토'],
-      usualMetrics: ['cost', 'clicks'],
-    });
+    const change = `CPC ${won(total.cpc)} (전월 ${won(mom.cpc)}, +${(((total.cpc - mom.cpc) / mom.cpc) * 100).toFixed(1)}%)`;
+    const drags = cpcDrags(decomposition);
+    const dragText = drags.length
+      ? ` · ${TARGET_NAMES[decomposition!.target]} 영향 ` +
+        drags.map((f) => `${f.label} 요인 ${amountText(f.amount, decomposition!.target)}`).join(' · ')
+      : '';
+    const ctrCard = out.find((x) => x.metric === 'CTR' && x.title.startsWith('CTR 하락'));
+    if (drags[0]?.factor === 'ctr' && ctrCard) {
+      ctrCard.metric = 'CTR·CPC';
+      ctrCard.evidence += ` · 클릭률 하락으로 CPC도 올랐습니다: ${change.replace(/^CPC /, '')}`;
+    } else if (drags[0]?.factor === 'ctr') {
+      out.push({
+        severity: 'warn',
+        metric: 'CPC',
+        title: 'CPC 급등 — 클릭률이 떨어져 클릭당 비용이 올랐습니다',
+        evidence: change + dragText,
+        actions: ['입찰가보다 광고 소재·문구를 먼저 점검', '타겟·키워드와 소재 메시지 정합성 확인', '클릭률 낮은 소재 교체'],
+        usualMetrics: ['cost', 'clicks'],
+      });
+    } else {
+      out.push({
+        severity: 'warn',
+        metric: 'CPC',
+        // 분해로 노출 단가가 확인됐을 때만 단정한다 — 분해가 없으면 예전처럼 "의심"까지만
+        title: drags.length
+          ? 'CPC 급등 — 노출 단가가 올라 입찰 경쟁 심화가 의심됩니다'
+          : 'CPC 급등 — 입찰 경쟁 심화가 의심됩니다',
+        evidence: change + dragText,
+        actions: ['키워드 입찰가 확인', '품질지수(광고 적합도) 점검', '고단가 키워드 노출 전략 재검토'],
+        usualMetrics: ['cost', 'clicks'],
+      });
+    }
   }
 
   // ── 전환율 ────────────────────────────────────────────────────────────────
@@ -197,25 +243,27 @@ export function buildActionSuggestions(data: ReportData): ActionSuggestion[] {
   // ── 매체별 ────────────────────────────────────────────────────────────────
   for (const m of data.by_media) {
     if (m.impressions < MEDIA_MIN_IMPRESSIONS || m.clicks < MEDIA_MIN_CLICKS) continue;
+    // m.label 은 DB 키('네이버PSA')다 — 화면에는 표시 이름('파워컨텐츠'), 기여액 조회에는 키
+    const name = mediaLabel(m.label);
 
     if (m.cost > 0 && m.roas < ROAS_BREAK_EVEN && total.roas >= ROAS_BREAK_EVEN) {
       out.push({
         severity: 'warn',
         metric: 'ROAS',
-        title: `${m.label} ROAS가 100% 미만입니다`,
-        evidence: `${m.label} ROAS ${pct(m.roas)} (계정 전체 ${pct(total.roas)})`,
-        actions: [`${m.label} 키워드 입찰가 확인`, `${m.label} 저효율 키워드 제외`, '효율 좋은 매체로 예산 이동 검토'],
+        title: `${name} ROAS가 100% 미만입니다`,
+        evidence: `${name} ROAS ${pct(m.roas)} (계정 전체 ${pct(total.roas)})`,
+        actions: [`${name} 키워드 입찰가 확인`, `${name} 저효율 키워드 제외`, '효율 좋은 매체로 예산 이동 검토'],
       });
     }
     if (total.ctr > 0 && m.ctr < total.ctr * MEDIA_CTR_VS_AVG) {
       out.push({
         severity: 'warn',
         metric: 'CTR',
-        title: `${m.label} CTR이 계정 평균의 절반 이하입니다`,
+        title: `${name} CTR이 계정 평균의 절반 이하입니다`,
         evidence:
-          `${m.label} CTR ${pct(m.ctr)} (계정 평균 ${pct(total.ctr)})` +
+          `${name} CTR ${pct(m.ctr)} (계정 평균 ${pct(total.ctr)})` +
           impact(decomposition, 'ctr', '전월 대비 클릭률', m.label),
-        actions: [`${m.label} 소재 점검·교체`, `${m.label} 타겟/키워드 매칭 재검토`],
+        actions: [`${name} 소재 점검·교체`, `${name} 타겟/키워드 매칭 재검토`],
       });
     }
   }

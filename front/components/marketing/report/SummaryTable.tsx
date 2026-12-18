@@ -1,4 +1,5 @@
 import ScrollableTable from '@/components/ui/ScrollableTable';
+import { mediaLabel } from '@/lib/marketingMeta';
 import type { MediaSummary } from '@/types/marketing';
 import { NUM_CELL, STICKY_CELL, fmt } from './shared';
 
@@ -30,7 +31,7 @@ export default function SummaryTable({ rows }: { rows: MediaSummary[] }) {
         <tbody>
           {rows.map((r, i) => (
             <tr key={r.label} className={i % 2 === 0 ? 'tr-even' : 'tr-odd'}>
-              <td className={`px-3 py-2 font-medium whitespace-nowrap ${STICKY_CELL}`}>{r.label}</td>
+              <td className={`px-3 py-2 font-medium whitespace-nowrap ${STICKY_CELL}`}>{mediaLabel(r.label)}</td>
               <td className={NUM_CELL}>{fmt.num(r.impressions)}</td>
               <td className={NUM_CELL}>{fmt.num(r.clicks)}</td>
               <td className={NUM_CELL}>{fmt.pct(r.ctr)}</td>
