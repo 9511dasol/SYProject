@@ -53,13 +53,17 @@ const DELTA_TONE_CLS = {
   neutral: 'text-fg-subtle',
 } as const;
 
-/** KPI 카드·비교 표에서 쓰는 "전월 +12.3%" 꼴 한 줄. delta 가 null 이면 '–' */
+/**
+ * KPI 카드·비교 표에서 쓰는 "전월 +12.3%" 꼴 한 줄. delta 가 null 이면 '–'.
+ * 좁은 카드에 안 들어가면 이름과 값이 두 줄로 나뉜다(값 자체는 끊지 않는다) — 예전엔 한 줄로
+ * 고정돼 전월 값이 0에 가까운 달의 "전월 +199900.0%" 같은 칩이 휴대폰 카드 밖으로 넘쳤다.
+ */
 export function DeltaChip({ name, delta }: { name?: string; delta: Delta | null }) {
   return (
-    <span className="inline-flex items-center gap-1 text-[11px] leading-none tabular-nums whitespace-nowrap">
-      {name && <span className="text-fg-subtle">{name}</span>}
+    <span className="inline-flex flex-wrap items-center gap-x-1 gap-y-0.5 max-w-full text-[11px] leading-none tabular-nums">
+      {name && <span className="text-fg-subtle whitespace-nowrap">{name}</span>}
       {delta ? (
-        <span className={`font-semibold ${DELTA_TONE_CLS[delta.tone]}`}>{delta.text}</span>
+        <span className={`font-semibold whitespace-nowrap ${DELTA_TONE_CLS[delta.tone]}`}>{delta.text}</span>
       ) : (
         <span className="text-fg-subtle">–</span>
       )}
