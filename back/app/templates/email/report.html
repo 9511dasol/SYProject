@@ -32,7 +32,13 @@
   td.num { text-align: right; font-variant-numeric: tabular-nums; }
   /* AI 코멘트 */
   .comment-box { background: #eff6ff; border-left: 4px solid #3b82f6; border-radius: 0 10px 10px 0; padding: 18px 20px; }
-  .comment-box p { font-size: 14px; line-height: 1.8; color: #1e3a5f; white-space: pre-wrap; }
+  .comment-box p, .comment-box li { font-size: 14px; line-height: 1.8; color: #1e3a5f; }
+  .comment-box p { margin: 0 0 10px; }
+  .comment-box h3 { font-size: 15px; font-weight: 700; color: #1e3a5f; margin: 16px 0 6px; }
+  .comment-box h3:first-child { margin-top: 0; }
+  /* 들여쓰기를 padding 이 아니라 margin 으로 — Outlook(Word 렌더러)은 ul/ol 의 padding 을 무시한다 */
+  .comment-box ul, .comment-box ol { margin: 0 0 10px 20px; padding: 0; }
+  .comment-box li { margin-bottom: 4px; }
   /* 순위 표 보조 스타일 */
   .rank-note { font-size: 12px; color: #64748b; line-height: 1.7; margin-top: 10px; }
   .rank-note:first-child { margin-top: 0; margin-bottom: 12px; }
@@ -197,8 +203,21 @@
   <!-- AI 코멘트 -->
   <div class="section">
     <h2>AI 성과 분석 코멘트</h2>
+    {# 코멘트의 마크다운(## 제목 · - / 1. 목록 · **굵게**)을 블록으로 그린다 — 글자는 autoescape 그대로
+       (comment_markup.comment_blocks) #}
+    {% macro line(spans) %}{% for s in spans %}{% if s.bold %}<strong>{{ s.text }}</strong>{% else %}{{ s.text }}{% endif %}{% endfor %}{% endmacro %}
     <div class="comment-box">
-      <p>{{ comment }}</p>
+      {% for b in comment_blocks(comment) %}
+      {% if b.kind == 'heading' %}
+      <h3>{{ line(b.lines[0]) }}</h3>
+      {% elif b.kind == 'bullets' %}
+      <ul>{% for item in b.lines %}<li>{{ line(item) }}</li>{% endfor %}</ul>
+      {% elif b.kind == 'numbers' %}
+      <ol start="{{ b.start }}">{% for item in b.lines %}<li>{{ line(item) }}</li>{% endfor %}</ol>
+      {% else %}
+      <p>{% for l in b.lines %}{% if not loop.first %}<br>{% endif %}{{ line(l) }}{% endfor %}</p>
+      {% endif %}
+      {% endfor %}
     </div>
   </div>
 

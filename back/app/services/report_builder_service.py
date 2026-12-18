@@ -5,6 +5,7 @@ from jinja2 import Environment, FileSystemLoader
 
 from app.schemas.keyword_compare_schema import KeywordMailSection
 from app.services.analysis_service import PeriodComparison
+from app.services.comment_markup import comment_blocks
 from app.services.insight.wording import TEMPLATE_HELPERS
 from app.services.rank.formatting import device_label, rank_label
 
@@ -40,6 +41,7 @@ class ReportBuilderService:
             return template.render(
                 c=c,
                 comment=comment,
+                comment_blocks=comment_blocks,
                 rank=rank_section,
                 kw=keyword_section,
                 device_label=device_label,

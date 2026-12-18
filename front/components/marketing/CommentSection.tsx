@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { formatDateTime } from '@/lib/format';
+import { commentBlocks, commentPlainText, type Span } from '@/lib/commentMarkup';
 
 /**
  * AI 코멘트 박스.
@@ -27,7 +28,8 @@ export default function CommentSection({
 }) {
   const [open, setOpen] = useState(defaultOpen);
   if (!text) return null;
-  const preview = text.slice(0, 120) + (text.length > 120 ? '...' : '');
+  const plain = commentPlainText(text);
+  const preview = plain.slice(0, 120) + (plain.length > 120 ? '...' : '');
   return (
     <div className="rounded-xl border border-badge-amber-bdr bg-badge-amber-bg">
       <button
@@ -47,9 +49,56 @@ export default function CommentSection({
         </span>
         <i className={`bx ${open ? 'bx-chevron-up' : 'bx-chevron-down'}`} />
       </button>
-      <div className="px-4 pb-3 text-xs text-badge-amber-fg leading-relaxed whitespace-pre-wrap">
-        {open ? text : preview}
+      <div className="px-4 pb-3 text-xs text-badge-amber-fg leading-relaxed">
+        {open ? <CommentBody text={text} /> : preview}
       </div>
     </div>
   );
+}
+
+/** 코멘트의 마크다운(## 제목 · - / 1. 목록 · **굵게**)을 그린다 — lib/commentMarkup 참고. */
+function CommentBody({ text }: { text: string }) {
+  return (
+    <div className="space-y-2">
+      {commentBlocks(text).map((b, i) => {
+        if (b.kind === 'heading') {
+          return (
+            <p key={i} className="font-semibold text-[13px] pt-1 first:pt-0">
+              <Line spans={b.lines[0]} />
+            </p>
+          );
+        }
+        if (b.kind === 'bullets' || b.kind === 'numbers') {
+          const items = b.lines.map((l, j) => (
+            <li key={j}>
+              <Line spans={l} />
+            </li>
+          ));
+          return b.kind === 'bullets' ? (
+            <ul key={i} className="list-disc pl-4 space-y-1">
+              {items}
+            </ul>
+          ) : (
+            <ol key={i} start={b.start} className="list-decimal pl-4 space-y-1">
+              {items}
+            </ol>
+          );
+        }
+        return (
+          <p key={i}>
+            {b.lines.map((l, j) => (
+              <span key={j}>
+                {j > 0 && <br />}
+                <Line spans={l} />
+              </span>
+            ))}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
+function Line({ spans }: { spans: Span[] }) {
+  return spans.map((s, k) => (s.bold ? <strong key={k}>{s.text}</strong> : <span key={k}>{s.text}</span>));
 }
