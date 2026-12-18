@@ -1,3 +1,4 @@
+import { Fragment } from 'react';
 import type { RowPendingStatus } from '@/hooks/usePendingRows';
 import type { MetricUsualRange } from '@/types/marketing';
 import type { Delta } from './compare';
@@ -103,6 +104,54 @@ export function UsualRangeBadge({ range }: { range: MetricUsualRange }) {
   );
 }
 
+/**
+ * KPI 값의 글자 폭(em) 어림 — tabular-nums 숫자 0.6em, 쉼표·점 0.3em, 한글(원) 1em, % 0.85em.
+ * 개발 DB 실측: "426,291,258원" 6.93em · "18,165,068" 5.44em · "1362.61%" 4.79em 과 ±0.1em 안.
+ */
+export function valueEm(text: string): number {
+  let em = 0;
+  for (const ch of text) {
+    if (ch >= '0' && ch <= '9') em += 0.6;
+    else if (ch === ',' || ch === '.') em += 0.3;
+    else if (ch === '%') em += 0.85;
+    else if (ch >= '\uAC00' && ch <= '\uD7A3') em += 1;
+    else em += 0.6;
+  }
+  return em;
+}
+
+/**
+ * KPI 값 글자 크기 — 이 값이 카드 안쪽 너비(cqi, 카드가 @container)에 한 줄로 들어가는 크기,
+ * 단 18px 을 넘지 않고 12px 밑으로 내려가지 않는다. 값마다 따로 정해서 짧은 값("2.31%")은 좁은
+ * 카드에서도 18px 그대로, 억 단위 원 값만 줄어든다. 휴대폰 2열(안쪽 90px)에서 "18,165,068"이
+ * 카드 밖으로 넘치고 "원"만 다음 줄로 떨어지던 것을 막는다. 0.2em 은 어림 오차 여유.
+ */
+function valueFontSize(text: string): string {
+  return `clamp(0.75rem, ${(100 / (valueEm(text) + 0.2)).toFixed(2)}cqi, 1.125rem)`;
+}
+
+// break-keep: 숫자와 "원" 사이에서 줄이 바뀌지 않게 — 바뀔 수 있는 곳은 아래 쉼표 뒤 <wbr> 뿐
+const KPI_VALUE_CLS = 'leading-7 font-semibold tabular-nums break-keep';
+
+/** 그래도 안 들어가면 쉼표 뒤에서만 줄을 바꾼다 — 숫자 중간에서 끊기지 않게 */
+function CommaBreaks({ text }: { text: string }) {
+  const parts = text.split(',');
+  return (
+    <>
+      {parts.map((p, i) => (
+        <Fragment key={i}>
+          {p}
+          {i < parts.length - 1 && (
+            <>
+              ,<wbr />
+            </>
+          )}
+        </Fragment>
+      ))}
+    </>
+  );
+}
+
 export function KpiCard({
   label,
   value,
@@ -129,8 +178,8 @@ export function KpiCard({
     <div
       className={
         warning
-          ? 'rounded-xl bg-badge-danger-bg border border-badge-danger-bdr shadow-card px-4 py-3 flex flex-col gap-0.5'
-          : 'rounded-xl bg-surface-2 border border-border shadow-card px-4 py-3 flex flex-col gap-0.5'
+          ? 'rounded-xl bg-badge-danger-bg border border-badge-danger-bdr shadow-card px-4 py-3 flex flex-col gap-0.5 @container'
+          : 'rounded-xl bg-surface-2 border border-border shadow-card px-4 py-3 flex flex-col gap-0.5 @container'
       }
     >
       <span className={warning ? 'text-xs text-badge-danger-fg' : 'text-xs text-fg-subtle'}>
@@ -139,11 +188,12 @@ export function KpiCard({
       <span
         className={
           warning
-            ? 'text-lg font-semibold text-badge-danger-fg tabular-nums'
-            : 'text-lg font-semibold text-fg tabular-nums'
+            ? `${KPI_VALUE_CLS} text-badge-danger-fg`
+            : `${KPI_VALUE_CLS} text-fg`
         }
+        style={{ fontSize: valueFontSize(value) }}
       >
-        {value}
+        <CommaBreaks text={value} />
       </span>
       {sub && <span className="text-xs text-fg-subtle tabular-nums">{sub}</span>}
       {warning && (
