@@ -15,13 +15,14 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from starlette.requests import Request
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.core.database import Base
 from app.core.security import ensure_company_access, get_current_user, get_db
-from app.core.tenant import TenantContext, get_tenant_context
+from app.core.tenant import VIEW_READ_ONLY_DETAIL, TenantContext, get_tenant_context
 from app.models.audit_log_model import AuditLog
 from app.models.company_model import Company
 from app.models.keyword_watch_model import KeywordWatch
@@ -293,18 +294,116 @@ def test_dev_view_is_audited(session_factory):
     dev.company_id = None
     db.commit()
 
-    ctx = get_tenant_context(current_user=dev, db=db, x_company_id="2")
-    assert isinstance(ctx, TenantContext) and ctx.company_id == 2
+    ctx = get_tenant_context(
+        request=_request("GET", "/api/marketing/summary"), current_user=dev, db=db, x_company_id="2"
+    )
+    assert isinstance(ctx, TenantContext) and ctx.company_id == 2 and ctx.is_view
 
     audit = db.query(AuditLog).filter(AuditLog.action == "data.view_as_dev").one()
     assert audit.company_id == 2 and audit.actor_user_id == 7
+    assert audit.detail == {"method": "GET", "path": "/api/marketing/summary", "via_header": True}
     db.close()
 
 
 def test_non_dev_cannot_switch_company_via_header(session_factory):
     db = session_factory()
     member = db.get(User, 2)  # A기업 사원
-    ctx = get_tenant_context(current_user=member, db=db, x_company_id="2")
+    ctx = get_tenant_context(
+        request=_request("POST", "/api/marketing/rows"), current_user=member, db=db, x_company_id="2"
+    )
     # 헤더는 무시되고 자기 기업으로 고정된다 — 헤더로 남의 기업을 가리킬 수 없다.
-    assert ctx.company_id == 1
+    # 열람이 아니므로 쓰기도 막히지 않는다(자기 기업 쓰기는 원래 권한대로).
+    assert ctx.company_id == 1 and not ctx.is_view
+    db.close()
+
+
+def _request(method: str, path: str) -> Request:
+    return Request({"type": "http", "method": method, "path": path, "headers": [], "query_string": b""})
+
+
+# ── dev 기업 열람은 읽기 전용 ─────────────────────────────────────────────────
+
+
+def _make_dev(session_factory) -> None:
+    db = session_factory()
+    dev = User(id=7, email="dev@dev.com", hashed_password="x", role="member", company_id=1)
+    db.add(dev)
+    db.commit()
+    dev.role = "dev"
+    dev.company_id = None  # 무소속은 UPDATE 로 (test_dev_view_is_audited 참고)
+    db.commit()
+    db.close()
+
+
+_VIEW_B = {"X-Company-Id": "2"}
+
+
+def test_dev_view_reads_the_picked_company(client, actor, session_factory):
+    _make_dev(session_factory)
+    actor.act_as(7)
+    total = client.get("/api/marketing/summary?year=2026&month=10", headers=_VIEW_B).json()["total"]
+    assert total["impressions"] == 2000
+    periods = client.get("/api/marketing/periods", headers=_VIEW_B)
+    assert periods.status_code == 200 and periods.json() == [{"year": 2026, "month": 10}]
+
+
+def test_dev_view_blocks_writes_and_leaves_data(client, actor, session_factory):
+    _make_dev(session_factory)
+    actor.act_as(7)
+    # 행 삭제·되돌리기·행 저장 — 전부 막히고 B 행은 그대로다
+    deleted = client.delete(
+        "/api/marketing/rows?report_date=2026-10-01&campaign_type=네이버", headers=_VIEW_B
+    )
+    assert deleted.status_code == 403 and deleted.json()["detail"] == VIEW_READ_ONLY_DETAIL
+    assert client.post("/api/marketing/undo/x", headers=_VIEW_B).status_code == 403
+    assert client.post("/api/marketing/rows", json={}, headers=_VIEW_B).status_code == 403
+
+    db = session_factory()
+    assert db.query(MarketingData).filter(MarketingData.company_id == 2).count() == 1
+    blocked = [
+        a.detail for a in db.query(AuditLog).filter(AuditLog.action == "data.view_as_dev")
+        if a.detail.get("blocked")
+    ]
+    db.close()
+    # 막힌 시도도 감사 로그에 남는다
+    assert {(d["method"], d["path"]) for d in blocked} == {
+        ("DELETE", "/api/marketing/rows"),
+        ("POST", "/api/marketing/undo/x"),
+        ("POST", "/api/marketing/rows"),
+    }
+
+
+def test_dev_view_allows_excel_download_but_not_email(client, actor, session_factory, monkeypatch):
+    _make_dev(session_factory)
+    actor.act_as(7)
+    monkeypatch.setattr(marketing_router, "_run_export_task", lambda *a, **k: None)
+
+    started = client.post("/api/marketing/export-db-task?year=2026&month=10", headers=_VIEW_B)
+    assert started.status_code == 200
+    task_id = started.json()["task_id"]
+    assert task_store.get_task(task_id, kind="marketing_export", company_id=2) is not None
+    assert client.delete(f"/api/marketing/export-db-task/{task_id}", headers=_VIEW_B).status_code == 200
+
+    # 취소 경로로 같은 기업의 저장 작업은 멈출 수 없다 (내려받기 작업만)
+    save_task = task_store.create_task("marketing_save", user_id=3, company_id=2)
+    assert client.delete(f"/api/marketing/export-db-task/{save_task}", headers=_VIEW_B).status_code == 404
+    assert task_store.get_task(save_task, company_id=2)["cancelled"] is False
+
+    # 메일로 내보내기는 열람 중에 열지 않는다 (점검 중 503 보다 먼저 403)
+    mailed = client.post(
+        "/api/marketing/export-db-task?year=2026&month=10&deliver_by=email", headers=_VIEW_B
+    )
+    assert mailed.status_code == 403
+
+
+def test_dev_without_header_keeps_sy_writes(client, actor, session_factory):
+    """과도기 — 헤더 없는 dev 는 지금처럼 sy 로 간주하고 쓰기도 막지 않는다."""
+    _make_dev(session_factory)
+    actor.act_as(7)
+    assert client.delete(
+        "/api/marketing/rows?report_date=2026-10-01&campaign_type=네이버"
+    ).status_code == 200
+    db = session_factory()
+    assert db.query(MarketingData).filter(MarketingData.company_id == 1).count() == 0
+    assert db.query(MarketingData).filter(MarketingData.company_id == 2).count() == 1
     db.close()

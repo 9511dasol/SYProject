@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@/auth';
 import { backendHeaders, clientIpFrom } from '@/lib/server/backendHeaders';
+import { VIEW_COMPANY_HEADER } from '@/lib/viewCompany';
 
 const BACKEND_URL = process.env.API_URL ?? process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8000';
 
@@ -40,6 +41,13 @@ export async function proxyToBackend(
     ...backendHeaders(clientIpFrom(request.headers)),
     Authorization: `Bearer ${session.accessToken}`,
   };
+  // dev 의 기업 열람(대시보드) — 고른 기업을 백엔드에 알린다. 백엔드는 dev 가 아닌
+  // 사용자의 이 헤더를 무시하지만, 여기서도 dev 세션일 때만 실어 의미 없는 값을 흘리지 않는다.
+  // 열람은 읽기 전용이다: 백엔드(core/tenant.py)가 데이터를 바꾸는 요청을 403 으로 막는다.
+  const viewCompanyId = request.headers.get(VIEW_COMPANY_HEADER);
+  if (viewCompanyId && session.user?.role === 'dev') {
+    (headers as Record<string, string>)[VIEW_COMPANY_HEADER] = viewCompanyId;
+  }
   const init: RequestInit = { method: request.method, headers };
 
   const contentType = request.headers.get('content-type') ?? '';

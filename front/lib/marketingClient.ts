@@ -1,5 +1,6 @@
 import { isAxiosError } from 'axios';
 import { browserApi as api } from '@/lib/api/browserApi';
+import { viewCompanyHeaders } from '@/lib/viewCompany';
 import type {
   ExcelPeriodSummary,
   ExcelReport,
@@ -138,18 +139,25 @@ export async function saveExcelData(
   }
 }
 
-export async function getPeriods(): Promise<{ year: number; month: number }[]> {
+// 아래 조회 함수들의 viewCompanyId 는 dev 의 기업 열람(lib/viewCompany.ts)에서만 준다.
+// 생략하면 지금처럼 로그인한 계정의 기업이다. queryFn 에 함수를 그대로 넘기지 말 것 —
+// TanStack Query 가 넘기는 컨텍스트 객체가 viewCompanyId 자리에 들어간다.
+
+export async function getPeriods(viewCompanyId?: number): Promise<{ year: number; month: number }[]> {
   try {
-    const { data } = await api.get('/api/marketing/periods');
+    const { data } = await api.get('/api/marketing/periods', { headers: viewCompanyHeaders(viewCompanyId) });
     return data;
   } catch (err) {
     throw new Error(extractError(err, `기간 조회 실패: ${(err as Error).message}`));
   }
 }
 
-export async function getSummary(year: number, month: number): Promise<ReportData> {
+export async function getSummary(year: number, month: number, viewCompanyId?: number): Promise<ReportData> {
   try {
-    const { data } = await api.get<ReportData>('/api/marketing/summary', { params: { year, month } });
+    const { data } = await api.get<ReportData>('/api/marketing/summary', {
+      params: { year, month },
+      headers: viewCompanyHeaders(viewCompanyId),
+    });
     return data;
   } catch (err) {
     throw new Error(extractError(err, `요약 조회 실패: ${(err as Error).message}`));
@@ -214,6 +222,7 @@ export async function startDbExportTask(
   month: number,
   deliverBy: 'download' | 'email' = 'download',
   recipients?: string[],
+  viewCompanyId?: number,
 ): Promise<DbExportTask> {
   try {
     // 받는 사람은 같은 키를 반복해야 FastAPI가 list로 받는다 (axios 기본 직렬화는 recipient[]=)
@@ -223,7 +232,9 @@ export async function startDbExportTask(
       deliver_by: deliverBy,
     });
     recipients?.forEach((r) => qs.append('recipient', r));
-    const { data } = await api.post(`/api/marketing/export-db-task?${qs.toString()}`);
+    const { data } = await api.post(`/api/marketing/export-db-task?${qs.toString()}`, undefined, {
+      headers: viewCompanyHeaders(viewCompanyId),
+    });
     return data as DbExportTask;
   } catch (err) {
     throw new Error(extractError(err, 'Excel 변환 시작 실패'));
@@ -240,9 +251,12 @@ export interface DbExportStatus {
 }
 
 /** export 태스크 진행률 조회 */
-export async function getDbExportStatus(taskId: string): Promise<DbExportStatus> {
+// 작업은 기업 단위로 저장된다 — 시작할 때와 같은 viewCompanyId 를 줘야 404 가 안 난다.
+export async function getDbExportStatus(taskId: string, viewCompanyId?: number): Promise<DbExportStatus> {
   try {
-    const { data } = await api.get(`/api/marketing/export-db-task/${taskId}`);
+    const { data } = await api.get(`/api/marketing/export-db-task/${taskId}`, {
+      headers: viewCompanyHeaders(viewCompanyId),
+    });
     return data as DbExportStatus;
   } catch (err) {
     throw new Error(extractError(err, '진행률 조회 실패'));
@@ -250,19 +264,20 @@ export async function getDbExportStatus(taskId: string): Promise<DbExportStatus>
 }
 
 /** 진행 중인 export 태스크 취소 */
-export async function cancelDbExportTask(taskId: string): Promise<void> {
+export async function cancelDbExportTask(taskId: string, viewCompanyId?: number): Promise<void> {
   try {
-    await api.delete(`/api/marketing/export-db-task/${taskId}`);
+    await api.delete(`/api/marketing/export-db-task/${taskId}`, { headers: viewCompanyHeaders(viewCompanyId) });
   } catch {
     // 이미 완료됐거나 없는 태스크면 무시
   }
 }
 
 /** 완료된 export 파일 받기 */
-export async function getDbExportResult(taskId: string): Promise<Blob> {
+export async function getDbExportResult(taskId: string, viewCompanyId?: number): Promise<Blob> {
   try {
     const response = await api.get(`/api/marketing/export-db-result/${taskId}`, {
       responseType: 'blob',
+      headers: viewCompanyHeaders(viewCompanyId),
     });
     return response.data as Blob;
   } catch (err) {

@@ -3,8 +3,14 @@
  * 컴포넌트에 문자열을 직접 쓰면 무효화(invalidateQueries) 대상에서 조용히 누락된다.
  */
 export const queryKeys = {
-  periods: () => ['periods'] as const,
-  summary: (year: number, month: number) => ['summary', year, month] as const,
+  // viewCompanyId 는 dev 의 기업 열람(lib/viewCompany.ts) — 자기 기업 캐시와 섞이지 않게
+  // 키를 나눈다. 접두 키(periods()·allSummaries())로 무효화하면 열람 캐시까지 같이 버려진다.
+  periods: (viewCompanyId?: number) =>
+    viewCompanyId == null ? (['periods'] as const) : (['periods', 'view', viewCompanyId] as const),
+  summary: (year: number, month: number, viewCompanyId?: number) =>
+    viewCompanyId == null
+      ? (['summary', year, month] as const)
+      : (['summary', year, month, 'view', viewCompanyId] as const),
   /** 모든 기간의 summary 를 한 번에 무효화하는 접두 키.
    *  업로드 핸들러는 어느 달이 들어왔는지 모르므로(파일 안의 기간을 서버가 정한다)
    *  기간을 짚어 무효화할 수 없다. */

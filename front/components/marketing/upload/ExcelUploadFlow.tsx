@@ -61,7 +61,7 @@ export default function ExcelUploadFlow({
   // 이미 DB에 있는 기간 — 저장 전에 "덮어쓰게 되는지"를 알려준다
   const { data: dbPeriods = [] } = useQuery({
     queryKey: queryKeys.periods(),
-    queryFn: getPeriods,
+    queryFn: () => getPeriods(),
   });
   const existingPeriods = new Set(dbPeriods.map((p) => `${p.year}-${p.month}`));
 

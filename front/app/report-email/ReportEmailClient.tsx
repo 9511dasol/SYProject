@@ -387,7 +387,7 @@ export default function ReportEmailClient() {
   // DB 저장 기간 목록 (최신순 정렬)
   const { data: periods = [], isLoading: periodsLoading } = useQuery({
     queryKey: queryKeys.periods(),
-    queryFn: getPeriods,
+    queryFn: () => getPeriods(),
     staleTime: 60_000,
   });
 

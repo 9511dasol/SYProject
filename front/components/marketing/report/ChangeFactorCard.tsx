@@ -52,10 +52,14 @@ export default function ChangeFactorCard({
   mom,
   yoy,
   currentLabel,
+  showShortcuts = true,
 }: {
   mom?: ComparePeriod | null;
   yoy?: ComparePeriod | null;
   currentLabel: string;
+  /** false 면 요인별 바로가기(순위 모니터링 등)를 숨긴다 — dev 의 기업 열람에서는 그 화면이
+   *  고른 기업이 아니라 sy 를 보여 주기 때문이다 */
+  showShortcuts?: boolean;
 }) {
   const available = useMemo(() => {
     const out: { key: Basis; label: string; period: ComparePeriod; d: Decomposition }[] = [];
@@ -104,8 +108,8 @@ export default function ChangeFactorCard({
         <Headline d={d} baseLabel={period.label} />
 
         <div className="grid gap-3 sm:grid-cols-2">
-          <FactorList title="끌어내린 요인" icon="bx-trending-down" cells={d.drags} d={d} />
-          <FactorList title="받쳐 준 요인" icon="bx-trending-up" cells={d.supports} d={d} />
+          <FactorList title="끌어내린 요인" icon="bx-trending-down" cells={d.drags} d={d} showShortcuts={showShortcuts} />
+          <FactorList title="받쳐 준 요인" icon="bx-trending-up" cells={d.supports} d={d} showShortcuts={showShortcuts} />
         </div>
 
         <div>
@@ -204,11 +208,13 @@ function FactorList({
   icon,
   cells,
   d,
+  showShortcuts,
 }: {
   title: string;
   icon: string;
   cells: DecompositionCell[];
   d: Decomposition;
+  showShortcuts: boolean;
 }) {
   return (
     <div className="rounded-lg border border-border bg-surface px-3 py-2.5">
@@ -227,7 +233,7 @@ function FactorList({
                 <span className="flex-1 min-w-0 truncate text-fg-body">{cellName(c)}</span>
                 <span className="shrink-0 font-semibold text-fg tabular-nums">{amountText(c.amount, d.target)}</span>
               </div>
-              <FactorDetail cell={c} />
+              <FactorDetail cell={c} showShortcuts={showShortcuts} />
             </li>
           ))}
         </ol>
@@ -243,9 +249,9 @@ function FactorList({
  * 확인할 매체 메뉴, 고객사에 그대로 보낼 확인 질문(A14)을 붙인다 — 광고 계정이 고객사
  * 소유라 담당자도 설정 변경을 직접 볼 수 없는 경우가 많기 때문이다.
  */
-function FactorDetail({ cell }: { cell: DecompositionCell }) {
+function FactorDetail({ cell, showShortcuts }: { cell: DecompositionCell; showShortcuts: boolean }) {
   const st = cell.change_start;
-  const shortcuts = factorShortcuts(cell);
+  const shortcuts = showShortcuts ? factorShortcuts(cell) : [];
   const [copied, setCopied] = useState(false);
   if (!st && shortcuts.length === 0) return null;
 

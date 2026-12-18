@@ -28,7 +28,7 @@ from app.core.errors import server_error
 from app.core.feature_flags import CHANGE_FACTOR_FLAG, USUAL_RANGE_FLAG, is_feature_enabled
 from app.core.security import get_current_user
 from app.core.settings import settings
-from app.core.tenant import TenantContext, get_tenant_context
+from app.core.tenant import VIEW_READ_ONLY_DETAIL, TenantContext, get_tenant_context, view_safe
 from app.core.uploads import (
     CSV_EXTENSIONS,
     REPORT_EXTENSIONS,
@@ -749,6 +749,7 @@ def get_save_excel_task_status(
 
 
 @router.post("/export-db-task")
+@view_safe
 def start_export_db_task(
     year: int = Query(...),
     month: int = Query(...),
@@ -766,6 +767,9 @@ def start_export_db_task(
     """
     recipients: list[str] = []
     if deliver_by == "email":
+        # 열람 중인 남의 기업 데이터를 메일로 내보내는 건 읽기가 아니다 — 내려받기만 연다
+        if ctx.is_view:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=VIEW_READ_ONLY_DETAIL)
         if EXPORT_EMAIL_UNDER_MAINTENANCE:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -826,6 +830,7 @@ def get_export_task_status(
 
 
 @router.delete("/export-db-task/{task_id}")
+@view_safe  # 내려받기 작업의 취소 플래그만 세운다 — 업로드·저장 작업은 아래에서 거른다
 def cancel_export_task(
     task_id: str, ctx: TenantContext = Depends(get_tenant_context)
 ) -> dict:
@@ -834,6 +839,10 @@ def cancel_export_task(
     작업 행은 지우지 않고 취소 플래그만 세운다 — 워커가 단계마다 이 플래그를 읽어
     스스로 멈춰야 하기 때문이다. 행 자체는 TTL 정리 잡이 나중에 삭제한다.
     """
+    # 이 경로로는 내려받기(export) 작업만 취소한다 — 같은 기업의 저장·업로드 작업 id 를
+    # 넘겨도 멈추지 않는다(기업 열람 중에도 열어 둔 엔드포인트라 더 좁게 둔다).
+    if task_store.get_task(task_id, kind=_KIND_EXPORT, company_id=ctx.company_id) is None:
+        raise HTTPException(status_code=404, detail="작업을 찾을 수 없습니다.")
     if not task_store.cancel_task(task_id, company_id=ctx.company_id):
         raise HTTPException(status_code=404, detail="작업을 찾을 수 없습니다.")
     return {"message": "취소되었습니다."}

@@ -33,6 +33,8 @@ interface ReportViewProps {
   year?: number;
   month?: number;
   onRefresh?: () => void;
+  /** false 면 다른 화면으로 가는 바로가기를 숨긴다 (dev 의 기업 열람) */
+  showShortcuts?: boolean;
 }
 
 type EditorState = { mode: 'edit' | 'add'; data: RowFormData } | null;
@@ -54,6 +56,7 @@ export default function ReportView({
   year,
   month,
   onRefresh,
+  showShortcuts = true,
 }: ReportViewProps) {
   // editable 이면 데이터가 없는 매체도 탭으로 띄운다 — 첫 행을 추가할 자리가 필요하다
   const mediaTabs = editable ? MEDIA_ORDER : orderedMediaKeys(data.daily);
@@ -222,6 +225,7 @@ export default function ReportView({
                 mom={data.compare_mom}
                 yoy={data.compare_yoy}
                 currentLabel={data.period}
+                showShortcuts={showShortcuts}
               />
 
               <div ref={actionSectionRef} className="space-y-5 scroll-mt-4">

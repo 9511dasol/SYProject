@@ -6,6 +6,9 @@
 - admin/member/trial: 자기 소속 기업(current_user.company_id). 끝.
 - dev(무소속): 업무 데이터를 보려면 X-Company-Id 헤더로 대상 기업을 명시해야 하고,
   그 열람은 감사 로그(data.view_as_dev)에 반드시 남는다 — 기획 확정 사항.
+  헤더로 고른 기업은 **읽기 전용**이다: 데이터를 바꾸는 요청(GET·HEAD 가 아닌 요청)은
+  403 으로 막는다. 같은 헤더가 쓰기 요청에 붙으면 남의 기업 데이터를 바꾸기 때문이다.
+  POST 지만 읽기만 하는 엔드포인트(엑셀 내려받기 작업 시작·취소)는 @view_safe 로 연다.
 
 크론·자동 발송 같은 시스템 경로는 사용자 토큰이 없으므로 이 모듈을 쓰지 않고,
 호출부가 company_id 를 명시적으로 든다 (과도기에는 SY_COMPANY_ID 고정 —
@@ -13,9 +16,11 @@
 """
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TypeVar
 
-from fastapi import Depends, Header, HTTPException, status
+from fastapi import Depends, Header, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.core.security import get_current_user, get_db
@@ -28,6 +33,23 @@ logger = logging.getLogger(__name__)
 # 마이그레이션 0012 가 시드한 첫 기업. 시스템 경로(크론·자동 발송)의 과도기 귀속처다.
 SY_COMPANY_ID = 1
 
+# 기업 열람(dev + X-Company-Id) 중에도 받는 메서드 — 데이터를 바꾸지 않는 것만
+_VIEW_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+VIEW_READ_ONLY_DETAIL = "다른 기업을 열람하는 중에는 데이터를 바꿀 수 없습니다."
+
+_F = TypeVar("_F", bound=Callable)
+
+
+def view_safe(endpoint: _F) -> _F:
+    """GET 이 아니지만 데이터를 바꾸지 않는 엔드포인트 — 기업 열람 중에도 받는다.
+
+    라우터 데코레이터(@router.post …) **아래**에 붙인다. 위에 붙이면 라우터가 표시 전의
+    함수를 등록해 표시가 보이지 않는다. 붙이기 전에 그 엔드포인트가 정말 아무것도 바꾸지
+    않는지(저장·메일 발송·AI 호출·코멘트 캐시 포함) 확인한다.
+    """
+    endpoint._tenant_view_safe = True  # type: ignore[attr-defined]
+    return endpoint
+
 
 @dataclass(frozen=True)
 class TenantContext:
@@ -35,6 +57,8 @@ class TenantContext:
 
     user: User
     company_id: int
+    # dev 가 X-Company-Id 로 기업을 골라 보는 중(읽기 전용 열람)인지
+    is_view: bool = False
 
     @property
     def is_dev(self) -> bool:
@@ -72,6 +96,7 @@ def log_audit(
 
 
 def get_tenant_context(
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     x_company_id: str | None = Header(default=None, alias="X-Company-Id"),
@@ -80,15 +105,19 @@ def get_tenant_context(
 
     dev 가 아닌 사용자가 보낸 X-Company-Id 는 무시한다 — 헤더로 남의 기업을
     가리키는 시도 자체가 성립하지 않게 한다.
+
+    dev 가 헤더로 고른 기업은 읽기 전용이다(모듈 docstring). 막힌 요청도 감사 로그에
+    남긴다 — 시도 자체가 기록할 일이다.
     """
     if current_user.role != "dev":
         # CHECK 제약(dev 만 NULL)상 여기서 company_id 는 항상 존재한다.
         return TenantContext(user=current_user, company_id=current_user.company_id)
 
-    if not x_company_id:
-        # 과도기: dev 전용 페이지(기업 선택기)가 생기기 전까지는 헤더 없는 dev 요청을
-        # sy 로 간주한다 — 승격 직후에도 기존 admin 화면이 계속 동작해야 한다.
-        # 열람 감사는 아래에서 동일하게 남는다. 4단계에서 "헤더 필수"로 조인다.
+    is_view = bool(x_company_id)
+    if not is_view:
+        # 과도기: 헤더 없는 dev 요청을 sy 로 간주한다 — 기업 열람 화면(대시보드)만
+        # 헤더를 보내고, 다른 화면(순위 모니터링·관리자 화면 등)은 아직 보내지 않는다.
+        # 열람 감사는 아래에서 동일하게 남는다. 화면이 모두 헤더를 보내면 "헤더 필수"로 조인다.
         company_id = SY_COMPANY_ID
     else:
         try:
@@ -102,7 +131,15 @@ def get_tenant_context(
     if company is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="기업을 찾을 수 없습니다.")
 
+    endpoint = request.scope.get("endpoint")
+    blocked = (
+        is_view
+        and request.method not in _VIEW_METHODS
+        and not getattr(endpoint, "_tenant_view_safe", False)
+    )
+
     # dev 의 기업 데이터 열람은 반드시 감사 로그에 남긴다 — 기획 확정 사항.
+    # 어떤 요청이었는지(조회인지, 막힌 변경 시도인지) 구분할 수 있게 메서드·경로를 남긴다.
     log_audit(
         db,
         actor=current_user,
@@ -110,8 +147,16 @@ def get_tenant_context(
         target_type="company",
         target_id=str(company_id),
         company_id=company_id,
+        detail={
+            "method": request.method,
+            "path": request.url.path,
+            "via_header": is_view,
+            **({"blocked": True} if blocked else {}),
+        },
     )
-    return TenantContext(user=current_user, company_id=company_id)
+    if blocked:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=VIEW_READ_ONLY_DETAIL)
+    return TenantContext(user=current_user, company_id=company_id, is_view=is_view)
 
 
 def get_admin_tenant_context(

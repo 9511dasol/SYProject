@@ -37,6 +37,14 @@ interface DownloadTask {
 
 interface DbDashboardProps {
   onOpenUpload?: () => void;
+  /**
+   * dev 의 기업 열람(lib/viewCompany.ts) — 주면 그 기업의 리포트를 **읽기 전용**으로 보여 준다.
+   * 업로드·새 기간·행 편집·AI 코멘트 갱신이 사라지고, Excel 내려받기만 남는다.
+   */
+  viewCompanyId?: number;
+  /** 기간을 밖(주소)에서 정할 때. 주면 내부 선택 대신 이 값을 쓰고, 고르면 onPeriodChange 를 부른다 */
+  period?: Period | null;
+  onPeriodChange?: (period: Period) => void;
 }
 
 type ExportStatus = Awaited<ReturnType<typeof getDbExportStatus>>;
@@ -245,10 +253,19 @@ function DownloadProgressToast({
 
 // ── 메인 ─────────────────────────────────────────────────────────────────────
 
-export default function DbDashboard({ onOpenUpload }: DbDashboardProps = {}) {
+export default function DbDashboard({
+  onOpenUpload,
+  viewCompanyId,
+  period,
+  onPeriodChange,
+}: DbDashboardProps = {}) {
   const queryClient = useQueryClient();
+  const readOnly = viewCompanyId != null;
   // 사용자가 직접 고른 기간. null이면 목록의 첫 기간을 기본값으로 쓴다 (아래 selected 참고).
-  const [pickedPeriod, setPickedPeriod] = useState<Period | null>(null);
+  const [ownPicked, setOwnPicked] = useState<Period | null>(null);
+  const controlled = onPeriodChange !== undefined;
+  const pickedPeriod = controlled ? (period ?? null) : ownPicked;
+  const setPickedPeriod = (p: Period) => (controlled ? onPeriodChange(p) : setOwnPicked(p));
   const [dlTask, setDlTask] = useState<DownloadTask | null>(null);
   const [newPeriodOpen, setNewPeriodOpen] = useState(false);
   const newPeriodRef = useRef<HTMLDivElement>(null);
@@ -266,8 +283,8 @@ export default function DbDashboard({ onOpenUpload }: DbDashboardProps = {}) {
     isLoading: periodsLoading,
     error: periodsError,
   } = useQuery({
-    queryKey: queryKeys.periods(),
-    queryFn: getPeriods,
+    queryKey: queryKeys.periods(viewCompanyId),
+    queryFn: () => getPeriods(viewCompanyId),
   });
 
   // 아직 아무것도 고르지 않았으면 목록의 첫 기간을 선택으로 삼는다.
@@ -284,16 +301,18 @@ export default function DbDashboard({ onOpenUpload }: DbDashboardProps = {}) {
     isFetching: summaryFetching,
     error: summaryError,
   } = useQuery({
-    queryKey: queryKeys.summary(selected?.year ?? 0, selected?.month ?? 0),
-    queryFn: () => getSummary(selected!.year, selected!.month),
-    enabled: !!selected,
+    queryKey: queryKeys.summary(selected?.year ?? 0, selected?.month ?? 0, viewCompanyId),
+    queryFn: () => getSummary(selected!.year, selected!.month, viewCompanyId),
+    // 열람 중 목록에 없는 달(주소로 들어온 달)은 묻지 않는다 — 서버는 빈 달에도 0으로 채운
+    // 리포트를 돌려줘서, 그대로 그리면 "데이터가 없다" 대신 가짜 0 리포트가 보인다.
+    enabled: !!selected && !(readOnly && isNewPeriod),
     staleTime: 60_000,
   });
 
   // ── 다운로드 폴링 (useQuery + refetchInterval) ─────────────────────────────
   const { data: exportStatus } = useQuery({
     queryKey: queryKeys.exportTask(dlTask?.taskId ?? ''),
-    queryFn: () => getDbExportStatus(dlTask!.taskId),
+    queryFn: () => getDbExportStatus(dlTask!.taskId, viewCompanyId),
     // 완료/실패 시에는 refetchInterval이 false를 돌려주며 폴링이 멈춘다.
     enabled: !!dlTask?.taskId && dlTask.phase !== 'paused',
     refetchInterval: (query) => {
@@ -317,7 +336,7 @@ export default function DbDashboard({ onOpenUpload }: DbDashboardProps = {}) {
     if (fetchedTaskRef.current === dlView.taskId) return;
 
     fetchedTaskRef.current = dlView.taskId;
-    getDbExportResult(dlView.taskId)
+    getDbExportResult(dlView.taskId, viewCompanyId)
       .then((blob) => setReadyBlob(blob))
       .catch((err) => {
         // 받아오지 못하면 저장할 게 없다 — 토스트를 '받아오는 중'에 붙잡아 두지 않는다
@@ -375,7 +394,7 @@ export default function DbDashboard({ onOpenUpload }: DbDashboardProps = {}) {
     }
     if (!selected || !report?.by_media.length || dlTask) return;
     try {
-      const task = await startDbExportTask(selected.year, selected.month);
+      const task = await startDbExportTask(selected.year, selected.month, 'download', undefined, viewCompanyId);
       setDlTask({
         taskId: task.task_id,
         filename: task.filename,
@@ -398,15 +417,17 @@ export default function DbDashboard({ onOpenUpload }: DbDashboardProps = {}) {
 
   async function handleCancelDownload() {
     if (!dlTask) return;
-    await cancelDbExportTask(dlTask.taskId);
+    await cancelDbExportTask(dlTask.taskId, viewCompanyId);
     closeDownloadToast();
   }
 
   // ── 갱신 ─────────────────────────────────────────────────────────────────
   function handleRefresh() {
-    queryClient.invalidateQueries({ queryKey: queryKeys.periods() });
+    queryClient.invalidateQueries({ queryKey: queryKeys.periods(viewCompanyId) });
     if (selected) {
-      queryClient.invalidateQueries({ queryKey: queryKeys.summary(selected.year, selected.month) });
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.summary(selected.year, selected.month, viewCompanyId),
+      });
     }
   }
 
@@ -422,6 +443,17 @@ export default function DbDashboard({ onOpenUpload }: DbDashboardProps = {}) {
       <div className="rounded-xl border border-dashed border-border bg-surface-2/50 p-10 flex items-center justify-center gap-3 text-fg-subtle">
         <span className="w-4 h-4 rounded-full border-2 border-border border-t-blue-500 animate-spin" />
         <span className="text-sm">저장된 기간 목록을 불러오는 중…</span>
+      </div>
+    );
+  }
+
+  if (readOnly && !periods.length) {
+    return (
+      <div className="rounded-xl border border-dashed border-border bg-surface-2/50 p-10 flex flex-col items-center gap-3 text-center">
+        <span className="w-12 h-12 rounded-full bg-surface-2 flex items-center justify-center">
+          <i className="bx bx-data text-2xl text-fg-disabled" />
+        </span>
+        <p className="text-sm font-medium text-fg-muted">이 기업에는 아직 저장된 리포트가 없습니다</p>
       </div>
     );
   }
@@ -480,22 +512,25 @@ export default function DbDashboard({ onOpenUpload }: DbDashboardProps = {}) {
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
-              <div ref={newPeriodRef} className="relative">
-                <button
-                  onClick={() => setNewPeriodOpen((v) => !v)}
-                  title="목록에 없는 기간으로 이동"
-                  className={`w-8 h-8 flex items-center justify-center rounded-lg text-sm transition-colors border
-                    ${newPeriodOpen ? 'bg-blue-50 dark:bg-blue-950 border-blue-300 dark:border-blue-700 text-blue-600' : 'border-border text-fg-muted hover:bg-surface-3'}`}
-                >
-                  <i className="bx bx-plus" />
-                </button>
-                {newPeriodOpen && (
-                  <NewPeriodPopover
-                    onSelect={(y, m) => setPickedPeriod({ year: y, month: m })}
-                    onClose={() => setNewPeriodOpen(false)}
-                  />
-                )}
-              </div>
+              {/* 새 기간은 업로드할 자리를 여는 것이라 열람 중에는 두지 않는다 */}
+              {!readOnly && (
+                <div ref={newPeriodRef} className="relative">
+                  <button
+                    onClick={() => setNewPeriodOpen((v) => !v)}
+                    title="목록에 없는 기간으로 이동"
+                    className={`w-8 h-8 flex items-center justify-center rounded-lg text-sm transition-colors border
+                      ${newPeriodOpen ? 'bg-blue-50 dark:bg-blue-950 border-blue-300 dark:border-blue-700 text-blue-600' : 'border-border text-fg-muted hover:bg-surface-3'}`}
+                  >
+                    <i className="bx bx-plus" />
+                  </button>
+                  {newPeriodOpen && (
+                    <NewPeriodPopover
+                      onSelect={(y, m) => setPickedPeriod({ year: y, month: m })}
+                      onClose={() => setNewPeriodOpen(false)}
+                    />
+                  )}
+                </div>
+              )}
 
               <Button
                 variant="outline"
@@ -504,7 +539,7 @@ export default function DbDashboard({ onOpenUpload }: DbDashboardProps = {}) {
                 disabled={(!canDownload && !DOWNLOAD_UNDER_MAINTENANCE) || isFetching}
                 title={
                   DOWNLOAD_UNDER_MAINTENANCE ? '서비스 준비중입니다'
-                    : isNewPeriod ? 'DB에 저장 후 다운로드 가능합니다'
+                    : isNewPeriod ? (readOnly ? '이 달에는 저장된 데이터가 없습니다' : 'DB에 저장 후 다운로드 가능합니다')
                     : dlTask ? 'Excel 생성 중…'
                     : 'Excel 다운로드'
                 }
@@ -527,17 +562,24 @@ export default function DbDashboard({ onOpenUpload }: DbDashboardProps = {}) {
           </div>
         )}
 
-        {report && (
+        {readOnly && isNewPeriod && (
+          <div className="rounded-xl border border-dashed border-border bg-surface-2/50 p-6 text-center text-sm text-fg-muted">
+            {selected?.year}년 {selected?.month}월에는 저장된 리포트가 없습니다. 위에서 다른 달을 고르세요.
+          </div>
+        )}
+
+        {report && !(readOnly && isNewPeriod) && (
           <ReportView
             data={report}
-            editable
+            editable={!readOnly}
+            showShortcuts={!readOnly}
             year={selected?.year}
             month={selected?.month}
             onRefresh={handleRefresh}
           />
         )}
 
-        {!report && !isFetching && selected && (
+        {!report && !isFetching && selected && !(readOnly && isNewPeriod) && (
           <div className="rounded-xl border border-dashed border-amber-200 dark:border-amber-800/50 bg-amber-50/50 dark:bg-amber-950/20 p-6 text-center text-sm text-amber-800/80 dark:text-amber-400/80">
             선택한 연·월에 표시할 데이터가 없습니다
           </div>
