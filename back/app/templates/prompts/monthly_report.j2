@@ -4,7 +4,7 @@
 {% set d = b.decomposition %}
 {{ base_label }} → {{ c.curr_year }}년 {{ c.curr_month }}월 {{ target_name(d.target) }}: {{ total_text(d.prev_total, d.target) }} → {{ total_text(d.curr_total, d.target) }} ({{ amount_text(d.change, d.target) }})
 {% if d.notice %}
-- 주의: {{ d.notice }}{% if d.not_collected_media %} (매출 미수집 매체: {{ d.not_collected_media | join(", ") }}){% endif %} 이 비교에서는 매출 증감을 말하지 말고 전환수 기준으로 설명하세요.
+- 주의: {{ d.notice }}{% if d.not_collected_media %} (매출 미수집 매체: {{ media_list(d.not_collected_media) }}){% endif %} 이 비교에서는 매출 증감을 말하지 말고 전환수 기준으로 설명하세요.
 {% endif %}
 {% set g = d.group_totals() %}
 - 두 묶음: 유입(광고비·노출 단가·클릭률) {{ amount_text(g[0], d.target) }} · 클릭 가치(전환율·객단가·클릭당 매출) {{ amount_text(g[1], d.target) }}{% if g[2] | round(1) != 0 %} · 기타(신규·중단 매체 등) {{ amount_text(g[2], d.target) }}{% endif +%}
@@ -86,7 +86,7 @@
 
 ## 매체별 상세
 {% for m in c.by_media %}
-### {{ m.campaign_type }}{% if c.has_prev2 and m.prev2_missing %} (신규 — {{ c.prev2_month }}월 데이터 없음){% endif %}
+### {{ media_name(m.campaign_type) }}{% if c.has_prev2 and m.prev2_missing %} (신규 — {{ c.prev2_month }}월 데이터 없음){% endif %}
 
 {% if c.has_prev2 and not m.prev2_missing %}
 - 광고비: {{ "{:,.0f}".format(m.prev2.cost) }}원 → {{ "{:,.0f}".format(m.prev.cost) }}원 → {{ "{:,.0f}".format(m.curr.cost) }}원 (전월 대비 {{ m.cost_chg }}%, 직전 구간 {{ m.prev_cost_chg }}%, {{ m.cost_trend }})

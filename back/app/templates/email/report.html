@@ -114,7 +114,7 @@
   <div class="section">
     <h2>{% if c.prev_is_exact %}전월{% else %}{{ c.prev_year }}년 {{ c.prev_month }}월{% endif %} 대비 변화가 큰 요인</h2>
     {% if d.notice %}
-    <p class="rank-note">{{ d.notice }}{% if d.not_collected_media %} (매출 미수집: {{ d.not_collected_media | join(", ") }}){% endif %}</p>
+    <p class="rank-note">{{ d.notice }}{% if d.not_collected_media %} (매출 미수집: {{ media_list(d.not_collected_media) }}){% endif %}</p>
     {% endif %}
     <p class="rank-note">
       {{ target_name(d.target) }} {{ total_text(d.prev_total, d.target) }} → {{ total_text(d.curr_total, d.target) }}
@@ -134,7 +134,7 @@
         {% for cell in drags %}
         {% set st = c.breakdown.change_starts.get((cell.media, cell.factor)) %}
         <tr>
-          <td><strong>{{ cell.media }}</strong> {{ cell.label }}{% if st %}<br/><span class="muted" style="font-size:11px">{{ change_start_text(cell.factor, st) }}</span>{% endif %}</td>
+          <td><strong>{{ media_name(cell.media) }}</strong> {{ cell.label }}{% if st %}<br/><span class="muted" style="font-size:11px">{{ change_start_text(cell.factor, st) }}</span>{% endif %}</td>
           <td class="num down">{{ amount_text(cell.amount, d.target) }}</td>
         </tr>
         {% endfor %}
@@ -144,7 +144,7 @@
         {% for cell in supports %}
         {% set st = c.breakdown.change_starts.get((cell.media, cell.factor)) %}
         <tr>
-          <td><strong>{{ cell.media }}</strong> {{ cell.label }}{% if st %}<br/><span class="muted" style="font-size:11px">{{ change_start_text(cell.factor, st) }}</span>{% endif %}</td>
+          <td><strong>{{ media_name(cell.media) }}</strong> {{ cell.label }}{% if st %}<br/><span class="muted" style="font-size:11px">{{ change_start_text(cell.factor, st) }}</span>{% endif %}</td>
           <td class="num up">{{ amount_text(cell.amount, d.target) }}</td>
         </tr>
         {% endfor %}
@@ -176,7 +176,7 @@
       <tbody>
         {% for m in c.by_media %}
         <tr>
-          <td><strong>{{ m.campaign_type }}</strong></td>
+          <td><strong>{{ media_name(m.campaign_type) }}</strong></td>
           <td class="num">{{ "{:,.0f}".format(m.curr.cost) }}</td>
           <td class="num">{{ "{:,}".format(m.curr.conversions) }}</td>
           <td class="num">{{ "{:.2f}".format(m.curr.roas) }}</td>

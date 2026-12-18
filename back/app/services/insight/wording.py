@@ -49,9 +49,25 @@ def total_text(value: float, target: Target) -> str:
     return f"{int(_round_half_up(value)):,}원"
 
 
+# DB 매체 키 → 사람에게 보일 이름. 파워컨텐츠는 DB 에 '네이버PSA'로 저장되지만(업로드·엑셀이 이 키를
+# 쓴다) 화면·메일·AI 코멘트에서는 고객사가 아는 이름으로 쓴다. 프론트 lib/marketingMeta.ts 의
+# MEDIA_DISPLAY 와 같은 표 — 한쪽을 바꾸면 다른 쪽도 바꾼다.
+MEDIA_DISPLAY = {"네이버PSA": "파워컨텐츠"}
+
+
+def media_name(key: str) -> str:
+    """ "네이버PSA" → "파워컨텐츠". 표에 없는 키는 그대로."""
+    return MEDIA_DISPLAY.get(key, key)
+
+
+def media_list(keys) -> str:
+    """매체 키 목록 → "카카오SA, 파워컨텐츠"."""
+    return ", ".join(media_name(k) for k in keys)
+
+
 def cell_name(cell: Cell) -> str:
     """ "네이버SA 노출 단가" — 매체와 요인 이름."""
-    return f"{cell.media} {cell.label}"
+    return f"{media_name(cell.media)} {cell.label}"
 
 
 def pp_text(ratio: float) -> str:
@@ -121,7 +137,7 @@ def change_start_text(factor: Factor, start: ChangeStart) -> str:
 
 def confirm_question(media: str, factor: Factor, start: ChangeStart) -> str:
     """고객사에 보낼 확인 질문 한 줄 — 원인을 단정하지 않고 묻기만 한다."""
-    return f"{day_text(start.day)} 전후로 {media} 캠페인의 {_ASK_ABOUT[factor]} 바꾸셨나요?"
+    return f"{day_text(start.day)} 전후로 {media_name(media)} 캠페인의 {_ASK_ABOUT[factor]} 바꾸셨나요?"
 
 
 def change_history_hint(media: str) -> str:
@@ -244,6 +260,8 @@ TEMPLATE_HELPERS = {
     "amount_text": amount_text,
     "total_text": total_text,
     "cell_name": cell_name,
+    "media_name": media_name,
+    "media_list": media_list,
     "pp_text": pp_text,
     "pct_text": pct_text,
     "target_name": lambda target: TARGET_NAMES[target],
