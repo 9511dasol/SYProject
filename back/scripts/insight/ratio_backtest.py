@@ -30,7 +30,7 @@ from _common import (
     WINDOW_DAYS,
     add_db_args,
     detect_events,
-    env_path,
+    db_source,
     load_daily,
     readonly_conn,
 )
@@ -104,7 +104,7 @@ def _ratio_z(frame: pd.DataFrame, metric: str) -> pd.Series:
 
 
 def backtest(args) -> None:
-    with readonly_conn(env_path(args)) as conn:
+    with readonly_conn(*db_source(args)) as conn:
         df = load_daily(conn, args.company)
 
     share = df.groupby("campaign_type")["cost"].sum() / df["cost"].sum()

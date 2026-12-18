@@ -5,7 +5,8 @@
 
 출력: 매체 × 요인 기여액, 분해 합계 검증, 유입 / 클릭 가치 두 묶음,
 끌어내린 요인 3 · 받쳐 준 요인 2, ROAS 배분·효율 분해.
---db dev 이면 운영 기준 환산액(÷ DEV_SCALE)도 함께 보여 준다.
+--db dev 이면 모든 금액을 운영 기준(÷ DEV_SCALE)으로 돌려 출력한다 — 문서에 그대로 옮겨도 된다.
+표본 적음 판정만은 개발 DB 의 축소된 건수로 한 것이다(_common.DEV_SCALE 주석).
 """
 
 from __future__ import annotations
@@ -15,10 +16,11 @@ import argparse
 from _common import (
     CLICK_VALUE,
     DEV_SCALE,
+    amount_scale,
     INFLOW,
     add_db_args,
     decompose,
-    env_path,
+    db_source,
     load_daily,
     monthly,
     readonly_conn,
@@ -35,22 +37,23 @@ def main() -> None:
     parser.add_argument("--curr", required=True, help="대상 달 YYYY-MM")
     args = parser.parse_args()
 
-    with readonly_conn(env_path(args)) as conn:
+    with readonly_conn(*db_source(args)) as conn:
         df = load_daily(conn, args.company)
     prev, curr = monthly(df, args.prev), monthly(df, args.curr)
     if not prev or not curr:
         raise SystemExit(f"데이터가 없는 달이 있습니다: {args.prev}={bool(prev)}, {args.curr}={bool(curr)}")
 
-    r0 = sum(m["rev"] for m in prev.values())
-    r1 = sum(m["rev"] for m in curr.values())
-    cells = decompose(prev, curr, revenue_media(df))
+    k = amount_scale(args)
+    r0 = sum(m["rev"] for m in prev.values()) * k
+    r1 = sum(m["rev"] for m in curr.values()) * k
+    # 분해는 비율의 로그 평균이라 금액에 같은 배수를 곱해도 비중이 그대로다 → 결과에만 곱한다
+    cells = [(n, f, v * k, s) for n, f, v, s in decompose(prev, curr, revenue_media(df))]
     total = sum(v for _, _, v, _ in cells)
-    scale_note = args.db == "dev" and args.env_file is None
 
     print(f"== {args.prev} → {args.curr} 매출 {r0:,.0f} → {r1:,.0f} ({(r1 - r0) / r0 * 100:+.1f}%)")
     print(f"   분해 합 {won(total)} / 실제 {won(r1 - r0)} / 오차 {abs(total - (r1 - r0)):.4f}")
-    if scale_note:
-        print(f"   ※ 개발 DB 금액입니다. 운영 기준 ≈ {won((r1 - r0) / DEV_SCALE)} (÷ {DEV_SCALE})")
+    if k != 1.0:
+        print(f"   ※ 개발 DB 를 읽었고, 금액은 모두 운영 기준으로 환산했습니다 (÷ {DEV_SCALE}).")
 
     print("\n== 매체 × 요인")
     for name in sorted({c[0] for c in cells}):

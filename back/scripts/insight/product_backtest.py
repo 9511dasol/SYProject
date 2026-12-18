@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from _common import add_db_args, env_path, load_daily, readonly_conn
+from _common import add_db_args, db_source, load_daily, readonly_conn
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # back/ — app 패키지
 
@@ -96,7 +96,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    with readonly_conn(env_path(args)) as conn:
+    with readonly_conn(*db_source(args)) as conn:
         df = load_daily(conn, args.company)
 
     daily = _daily_totals(df)

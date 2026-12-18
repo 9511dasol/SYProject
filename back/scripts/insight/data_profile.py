@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import argparse
 
-from _common import add_db_args, env_path, load_daily, readonly_conn, revenue_media
+from _common import add_db_args, db_source, load_daily, readonly_conn, revenue_media
 from sqlalchemy import text
 
 
@@ -21,7 +21,7 @@ def main() -> None:
     add_db_args(parser)
     args = parser.parse_args()
 
-    with readonly_conn(env_path(args)) as conn:
+    with readonly_conn(*db_source(args)) as conn:
         print("== 기업별 범위 (company_id, 행, 시작, 끝, 날짜 수)")
         for row in conn.execute(text(
             "select company_id, count(*), min(report_date), max(report_date), "

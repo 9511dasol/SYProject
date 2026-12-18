@@ -19,7 +19,7 @@ import argparse
 from _common import (
     add_db_args,
     detect_events,
-    env_path,
+    db_source,
     load_daily,
     readonly_conn,
     zscores,
@@ -45,7 +45,7 @@ def main() -> None:
     parser.add_argument("--recent", type=int, default=10, help="확정 규칙 사건을 최근 몇 건 보여 줄지")
     args = parser.parse_args()
 
-    with readonly_conn(env_path(args)) as conn:
+    with readonly_conn(*db_source(args)) as conn:
         df = load_daily(conn, args.company)
 
     share = df.groupby("campaign_type")["cost"].sum() / df["cost"].sum()

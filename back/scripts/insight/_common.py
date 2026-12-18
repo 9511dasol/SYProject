@@ -23,13 +23,19 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Connection
 
 BACK_DIR = Path(__file__).resolve().parents[2]
-DEV_ENV = BACK_DIR / ".env"
-# 운영 접속값 원본. 다른 PC 에서는 이 파일이 없을 수 있다 → --env-file 로 지정.
+# 개발 접속값. PC 마다 이름이 달라 있는 쪽을 쓴다(back/.env 또는 back/env).
+DEV_ENV_CANDIDATES = (BACK_DIR / ".env", BACK_DIR / "env")
+DEV_ENV = next((p for p in DEV_ENV_CANDIDATES if p.exists()), DEV_ENV_CANDIDATES[0])
+# 운영 접속값 원본. 없으면 개발 env 의 PROD_DATABASE_URL 을 쓴다 → 그것도 없으면 --env-file.
 PROD_ENV = BACK_DIR / ".env.bak-20261130-prod"
 
-# 개발 DB 의 marketing_data 는 운영 값을 모든 수치 일괄 0.67배로 줄인 사본이다
-# (2026-12-15 운영과 29칸 대조). 비율·z 점수·분해 비중은 같지만 원 단위 금액은
-# 다르다 — 금액을 문서에 옮길 때는 이 값으로 나누거나 운영 DB 로 대조한다.
+# 개발 DB 는 운영 값을 일괄 0.67배로 줄인 사본이다 — 2026-12-19 전 기간 대조(T0-8):
+# marketing_data 7,867행 전부·모든 지표가 round(운영 × 0.67), 월별 매체 예산
+# (marketing_period_meta.media_budgets)도 0.67배. 행·날짜·매체 구성은 운영과 같다.
+# 비율·z 점수·분해 비중은 같지만 원 단위 금액은 다르다 — 금액은 amount_scale 로 운영 기준으로
+# 돌려 출력한다. 건수 기준(클릭 30·전환 10 미만 = 표본 적음)은 축소된 건수로 판정돼서
+# 작은 매체가 개발 DB 에서만 "표본 적음"이 될 수 있다(2024 기타DA 2건).
+# 배율이 바뀌면 prod_compare.py 가 경고한다.
 DEV_SCALE = 0.67
 
 METRICS = ("cost", "imp", "clk", "conv", "rev")
@@ -47,14 +53,28 @@ def add_db_args(parser) -> None:
     parser.add_argument("--company", type=int, default=1, help="기업 id (기본: 1)")
 
 
-def env_path(args) -> Path:
+def db_source(args) -> tuple[Path, str]:
+    """(env 파일, 읽을 키). --env-file 이 있으면 그 파일의 DATABASE_URL."""
     if args.env_file:
-        return args.env_file
-    return PROD_ENV if args.db == "prod" else DEV_ENV
+        return args.env_file, "DATABASE_URL"
+    if args.db == "dev":
+        return DEV_ENV, "DATABASE_URL"
+    return prod_source()
+
+
+def prod_source() -> tuple[Path, str]:
+    if PROD_ENV.exists():
+        return PROD_ENV, "DATABASE_URL"
+    return DEV_ENV, "PROD_DATABASE_URL"
+
+
+def amount_scale(args) -> float:
+    """금액에 곱하면 운영 기준이 되는 배수 — 개발 DB 면 1 / DEV_SCALE, 운영·직접 지정이면 1."""
+    return 1 / DEV_SCALE if args.db == "dev" and args.env_file is None else 1.0
 
 
 @contextmanager
-def readonly_conn(env_file: Path) -> Iterator[Connection]:
+def readonly_conn(env_file: Path, key: str = "DATABASE_URL") -> Iterator[Connection]:
     """읽기 전용 트랜잭션 하나를 열어 준다. 빠져나갈 때 롤백한다.
 
     Supabase 풀러는 접속 옵션(default_transaction_read_only)을 버린다. 그래서
@@ -62,9 +82,9 @@ def readonly_conn(env_file: Path) -> Iterator[Connection]:
     """
     if not env_file.exists():
         sys.exit(f"env 파일이 없습니다: {env_file} (--env-file 로 지정)")
-    url = dotenv_values(env_file).get("DATABASE_URL")
+    url = dotenv_values(env_file).get(key)
     if not url:
-        sys.exit(f"{env_file} 에 DATABASE_URL 이 없습니다.")
+        sys.exit(f"{env_file} 에 {key} 가 없습니다. (--env-file 로 지정)")
     is_sqlite = url.startswith("sqlite")
     engine = create_engine(
         url, echo=False, connect_args={} if is_sqlite else {"connect_timeout": 15}
