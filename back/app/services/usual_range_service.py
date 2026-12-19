@@ -94,7 +94,7 @@ class BandDay:
 
 @dataclass(frozen=True, slots=True)
 class MetricRange:
-    metric: RangeMetric
+    metric: RangeMetric | Literal["total_conv"]  # 비교 기준 달 판정(A12)은 전환수도 본다
     status: RangeStatus
     events: tuple[Event, ...]  # 이 달과 겹치는 사건 (오래된 순)
     last_scored: (
@@ -265,6 +265,20 @@ def _range_days(
     return fill_daily([(t.day, getattr(t, metric)) for t in daily if lo <= t.day < end])
 
 
+def _insufficient(
+    metric: RangeMetric | Literal["total_conv"], band: tuple[BandDay, ...] = ()
+) -> MetricRange:
+    """기록 부족 판정 — 사건도 판정 점수도 없다."""
+    return MetricRange(
+        metric=metric, status="insufficient", events=(), last_scored=None, band=band
+    )
+
+
+def _in_month(events: list[Event], start: date, end: date) -> tuple[Event, ...]:
+    """그 달([start, end))과 겹치는 사건만."""
+    return tuple(e for e in events if e.start < end and e.end >= start)
+
+
 def metric_range(
     daily: list[DailyTotal],
     metric: RangeMetric | Literal["total_conv"],
@@ -284,21 +298,15 @@ def metric_range(
     start, end = month_bounds(year, month)
     days = _range_days(daily, metric, year, month, revenue_not_collected)
     if days is None:
-        return MetricRange(metric=metric, status="insufficient", events=(), last_scored=None)  # type: ignore[arg-type]
+        return _insufficient(metric)
     # 데이터가 끝난 뒤(진행 중인 달의 남은 날)는 0으로 채우지 않는다 — fill_daily 는 마지막
     # 기록일까지만 채운다
     scored = [d for d, _ in weekly_z(days) if start <= d < end]
     if not scored:
-        return MetricRange(
-            metric=metric,
-            status="insufficient",
-            events=(),
-            last_scored=None,
-            band=_band(days, start, end),
-        )
-    events = tuple(e for e in detect_events(days) if e.start < end and e.end >= start)
+        return _insufficient(metric, band=_band(days, start, end))
+    events = _in_month(detect_events(days), start, end)
     return MetricRange(
-        metric=metric,  # type: ignore[arg-type]  # 비교 기준 달 판정(A12)은 전환수도 본다
+        metric=metric,
         status="out" if events else "in",
         events=events,
         last_scored=scored[-1],
@@ -324,7 +332,7 @@ def ratio_range(
     if metric == "roas" and (year, month) in revenue_not_collected:
         # 이 달 자체가 미수집이면 이 달 ROAS 는 믿을 수 없다 — 앞달 며칠로 "평소 범위 안"이라고
         # 말하지 않는다 (B10 의 매출 계절 보정과 같은 원칙)
-        return MetricRange(metric=metric, status="insufficient", events=(), last_scored=None)
+        return _insufficient(metric)
     num, den = RATIO_PARTS[metric]
     rows = [
         t for t in daily if start - timedelta(DETECTION_LOOKBACK_DAYS) <= t.day < end
@@ -340,12 +348,8 @@ def ratio_range(
     ]
     scored = [d for d, _ in ratio_weekly_z(series) if start <= d < end]
     if not scored:
-        return MetricRange(
-            metric=metric, status="insufficient", events=(), last_scored=None
-        )
-    events = tuple(
-        e for e in detect_ratio_events(series) if e.start < end and e.end >= start
-    )
+        return _insufficient(metric)
+    events = _in_month(detect_ratio_events(series), start, end)
     return MetricRange(
         metric=metric,
         status="out" if events else "in",
@@ -373,14 +377,12 @@ def usual_ranges(
 
 
 def monthly_totals(daily: list[DailyTotal]) -> dict[YearMonth, DailyTotal]:
-    sums: dict[YearMonth, list[float]] = defaultdict(lambda: [0.0] * 5)
+    sums: dict[YearMonth, dict[str, float]] = defaultdict(lambda: dict.fromkeys(SEASONAL_METRICS, 0.0))
     for t in daily:
         acc = sums[(t.day.year, t.day.month)]
-        for i, m in enumerate(
-            ("impressions", "clicks", "cost", "total_conv", "revenue")
-        ):
-            acc[i] += getattr(t, m)
-    return {ym: DailyTotal(date(ym[0], ym[1], 1), *v) for ym, v in sums.items()}
+        for m in SEASONAL_METRICS:
+            acc[m] += getattr(t, m)
+    return {ym: DailyTotal(day=date(ym[0], ym[1], 1), **v) for ym, v in sums.items()}
 
 
 def query_revenue_not_collected_months(
@@ -489,7 +491,6 @@ def seasonal_adjustments(
         if result is not None:
             out[metric] = result
     return out
-
 
 
 # ── 비교 기준 달 (A12) ───────────────────────────────────────────────────────

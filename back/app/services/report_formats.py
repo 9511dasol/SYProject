@@ -20,7 +20,7 @@ import os
 from typing import Protocol, runtime_checkable
 
 from app.services.excel_reader_service import ExcelReaderService
-from app.services.weekly_raw_reader_service import WeeklyRawReaderService
+from app.services.weekly_raw_reader_service import SHEET_RAW, WeeklyRawReaderService
 
 logger = logging.getLogger(__name__)
 
@@ -73,8 +73,6 @@ class WeeklyRawFormat(WeeklyRawReaderService):
 
     @classmethod
     def matches_sheets(cls, sheet_names: list[str]) -> bool:
-        from app.services.weekly_raw_reader_service import SHEET_RAW
-
         return SHEET_RAW in sheet_names
 
 

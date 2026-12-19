@@ -297,13 +297,6 @@ class TaskStatus(str, Enum):
     FAILED = "failed"
 
 
-class AnalysisResponse(BaseModel):
-    status: str
-    message: str
-    processed_rows: int
-    ai_comment: str
-
-
 class UploadTaskResponse(BaseModel):
     task_id: str
     status: TaskStatus

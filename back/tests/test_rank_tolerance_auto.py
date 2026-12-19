@@ -21,7 +21,7 @@ from app.models.rank_alert_log_model import RankAlertLog
 from app.models.system_setting_model import SystemSetting
 from app.models.user_model import User
 from app.routers import rank_monitor_router
-from app.services.insight.baseline import AUTO_TOLERANCE_MAX, AUTO_TOLERANCE_MIN, auto_tolerance
+from app.services.insight.tolerance import AUTO_TOLERANCE_MAX, AUTO_TOLERANCE_MIN, auto_tolerance
 from app.services.rank.base import RankObservation
 from app.services.rank_monitor_service import (
     AUTO_FALLBACK_TOLERANCE,

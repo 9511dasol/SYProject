@@ -23,6 +23,7 @@ from __future__ import annotations
 import logging
 
 from app.core.settings import settings
+from app.services.rank.naver_client import ERR_NOT_CONFIGURED, error_message
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,21 @@ def has_naver_access(company_id: int | None) -> bool:
     naver_scope_company_id() 로 범위를 좁히는 것을 전제로 여기서는 거절한다.
     """
     return company_id is not None and company_id == credential_owner_company_id()
+
+
+def naver_unavailable_reason(company_id: int | None, *, configured: bool) -> str | None:
+    """이 기업이 네이버 API 경로를 못 쓰는 사유 — 쓸 수 있으면 None.
+
+    설정 유무(configured)를 먼저, 소유권을 그다음에 본다. 두 조건은 독립이다.
+    하나로 묶으면 "서비스는 미설정인데 접근권한은 있는" 경우가 분기를 그냥
+    빠져나가 미설정 서비스를 호출한다. 서버 키는 특정 기업의 광고 계정이라
+    소유 기업 외에는 조회를 막는다.
+    """
+    if not configured:
+        return error_message(ERR_NOT_CONFIGURED)
+    if not has_naver_access(company_id):
+        return NO_ACCESS_MESSAGE
+    return None
 
 
 def owns_global_alert_recipients(company_id: int | None) -> bool:

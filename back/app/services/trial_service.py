@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from app.core.security import hash_password
 from app.core.clock import local_today
+from app.core.periods import days_in_month, previous_month
 from app.core.settings import settings
 from app.models.ai_tool_usage_log_model import AIToolUsageLog
 from app.models.ai_usage_budget_model import AIUsageBudget
@@ -73,12 +74,11 @@ def _seed_sample_data(db: Session, company_id: int) -> int:
     year, month = today.year, today.month
     for _ in range(max(1, settings.TRIAL_SAMPLE_MONTHS)):
         months.append((year, month))
-        year, month = (year - 1, 12) if month == 1 else (year, month - 1)
+        year, month = previous_month(year, month)
 
     rows = 0
     for year, month in months:
-        next_first = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
-        days = min((next_first - date(year, month, 1)).days, 28)
+        days = min(days_in_month(year, month), 28)
         for day in range(1, days + 1):
             for idx, campaign in enumerate(media):
                 base = 800 + idx * 350 + day * 17 + month * 5
@@ -311,12 +311,7 @@ def purge_expired_trials(db: Session) -> int:
     now = datetime.now(timezone.utc)
     expired: list[Company] = []
     for company in db.query(Company).filter(Company.is_trial.is_(True)).all():
-        expires = company.expires_at
-        if expires is None:
-            continue
-        if expires.tzinfo is None:  # SQLite 는 시간대를 잃는다
-            expires = expires.replace(tzinfo=timezone.utc)
-        if expires <= now:
+        if company.is_trial_expired(now):
             expired.append(company)
 
     for company in expired:

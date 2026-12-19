@@ -317,12 +317,6 @@ def test_all_known_campaign_types_produce_nothing(svc):
     assert svc._calc_unknown_as_kakao(df) == {}
 
 
-def test_media_label_mapping(svc):
-    assert svc._media_name("파워링크") == "네이버SA"
-    assert svc._media_name("검색") == "구글SA"
-    assert svc._media_name("듣도보도못한유형") == "카카오SA"
-
-
 # ── 파일 분류 (전환 / 매체) ──────────────────────────────────────────────────
 
 

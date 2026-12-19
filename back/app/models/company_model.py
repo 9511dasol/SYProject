@@ -3,6 +3,7 @@ from datetime import datetime
 from sqlalchemy import Boolean, DateTime, Index, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.core.clock import aware_utc
 from app.core.database import Base
 
 
@@ -35,3 +36,9 @@ class Company(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+    def is_trial_expired(self, now: datetime) -> bool:
+        """체험 기업이고 만료 시각이 지났는가 — 로그인 차단과 정리 잡이 같은 판정을 쓴다."""
+        if not self.is_trial or self.expires_at is None:
+            return False
+        return aware_utc(self.expires_at) <= now

@@ -26,6 +26,7 @@ from app.core.ai_budget import require_tenant_ai_budget
 from app.core.database import SessionLocal
 from app.core.errors import server_error
 from app.core.feature_flags import CHANGE_FACTOR_FLAG, USUAL_RANGE_FLAG, is_feature_enabled
+from app.core.periods import period_label, previous_month
 from app.core.security import get_current_user
 from app.core.settings import settings
 from app.core.tenant import VIEW_READ_ONLY_DETAIL, TenantContext, get_tenant_context, view_safe
@@ -95,6 +96,33 @@ _KIND_SAVE = "marketing_save"
 # DbDashboard.tsx 의 EXPORT_EMAIL_UNDER_MAINTENANCE.
 # (리포트 메일 /api/report-mail 은 별개이며 영향을 받지 않는다)
 EXPORT_EMAIL_UNDER_MAINTENANCE: bool = True
+
+_EXCEL_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+# SessionLocal·MarketingRepository 는 호출 시점에 모듈 전역에서 찾는다 — 테스트가 이 이름을 바꿔 끼운다.
+@contextmanager
+def _repo(company_id: int):
+    """읽기용 — 세션을 열어 그 기업의 저장소를 넘기고, 끝나면 닫는다."""
+    db = SessionLocal()
+    try:
+        yield MarketingRepository(db, company_id)
+    finally:
+        db.close()
+
+
+@contextmanager
+def _repo_tx(company_id: int):
+    """쓰기용 — 블록이 끝나면 commit, 예외면 rollback 하고 다시 던진다."""
+    db = SessionLocal()
+    try:
+        yield MarketingRepository(db, company_id)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
 
 
 def _safe(v) -> float:
@@ -200,10 +228,6 @@ def _db_rows_to_media_kpis(rows: list) -> dict[str, pd.DataFrame]:
     return media_kpis
 
 
-def _period_label(year: int, month: int) -> str:
-    return f"{year % 100}년 {month}월"
-
-
 def _periods_in_df(df: pd.DataFrame) -> list[tuple[int, int]]:
     """DataFrame에 실제로 담긴 (연, 월) 목록. 한 파일에 5월·6월이 같이 오면 둘 다 나온다."""
     dt = pd.to_datetime(df["report_date"])
@@ -263,18 +287,10 @@ def _save_period_comments(comments: dict[tuple[int, int], str], company_id: int)
     if not filled:
         return 0
 
-    db = SessionLocal()
-    try:
-        repo = MarketingRepository(db, company_id)
+    with _repo_tx(company_id) as repo:
         for (year, month), text in filled.items():
             repo.upsert_period_meta(year, month, comment=text)
-        db.commit()
-        return len(filled)
-    except Exception:
-        db.rollback()
-        raise
-    finally:
-        db.close()
+    return len(filled)
 
 
 def _empty_report(period: str) -> ReportResponse:
@@ -307,7 +323,7 @@ def _compare_period(repo: MarketingRepository, year: int, month: int) -> Compare
     imp, clk, cost = t["impressions"], t["clicks"], t["cost"]
     kpis = derived_kpis(impressions=imp, clicks=clk, cost=cost, revenue=t["revenue"])
     total = MediaSummary(
-        label=_period_label(year, month),
+        label=period_label(year, month),
         impressions=imp,
         clicks=clk,
         cost=cost,
@@ -320,7 +336,7 @@ def _compare_period(repo: MarketingRepository, year: int, month: int) -> Compare
         apply=t["apply"],
         roas=kpis.roas,
     )
-    return ComparePeriod(year=year, month=month, label=_period_label(year, month), total=total)
+    return ComparePeriod(year=year, month=month, label=period_label(year, month), total=total)
 
 
 def _build_report(
@@ -421,6 +437,31 @@ def _send_export_email(recipients: list[str], period: str, filename: str, downlo
     )
 
 
+def _export_filename(period: str) -> str:
+    return f"마케팅분석_{period.replace(' ', '')}.xlsx"
+
+
+def _export_storage_path(year: int, month: int, task_id: str) -> str:
+    return f"exports/{year:04d}/{month:02d}/{task_id}.xlsx"
+
+
+def _excel_response(excel_bytes: bytes, filename: str) -> StreamingResponse:
+    """엑셀 바이트를 첨부 파일 응답으로 감싼다 (한글 파일명은 RFC 5987 인코딩)."""
+    return StreamingResponse(
+        iter([excel_bytes]),
+        media_type=_EXCEL_MEDIA_TYPE,
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"},
+    )
+
+
+def _stop_if_cancelled(task_id: str) -> bool:
+    """취소 요청이 들어왔으면 작업을 cancelled 로 표시하고 True — 호출자는 바로 끝낸다."""
+    if not task_store.is_cancelled(task_id):
+        return False
+    task_store.update_task(task_id, status="cancelled")
+    return True
+
+
 def _store_export_bytes(task_id: str, year: int, month: int, excel_bytes: bytes) -> dict:
     """완성된 엑셀을 보관하고 result에 넣을 패치를 반환한다.
 
@@ -428,7 +469,7 @@ def _store_export_bytes(task_id: str, year: int, month: int, excel_bytes: bytes)
     다운로드 가능). 스토리지가 없는 로컬 개발 환경에서는 작업 행의 바이너리 컬럼에 담는다.
     """
     if settings.SUPABASE_URL:
-        path = storage_service.upload_bytes(f"exports/{year:04d}/{month:02d}/{task_id}.xlsx", excel_bytes)
+        path = storage_service.upload_bytes(_export_storage_path(year, month, task_id), excel_bytes)
         return {"storage_path": path}
 
     task_store.set_result_blob(task_id, excel_bytes)
@@ -441,10 +482,8 @@ def _export_context(year: int, month: int, company_id: int) -> dict:
     템플릿은 어느 달의 데이터도 갖고 있지 않은 빈 파일이므로, 비교 행·예산·코멘트까지
     전부 여기서 넘겨줘야 한다. 넘기지 않은 칸은 0/빈칸으로 남는다.
     """
-    prev_year, prev_month = (year - 1, 12) if month == 1 else (year, month - 1)
-    db = SessionLocal()
-    try:
-        repo = MarketingRepository(db, company_id)
+    prev_year, prev_month = previous_month(year, month)
+    with _repo(company_id) as repo:
         budgets, _ = repo.get_media_budgets(year, month)
         comment, _ = repo.get_comment_meta(year, month)
         return {
@@ -454,8 +493,6 @@ def _export_context(year: int, month: int, company_id: int) -> dict:
             "media_budgets": budgets,
             "comment": comment or None,
         }
-    finally:
-        db.close()
 
 
 def _build_excel(
@@ -493,27 +530,24 @@ def _run_export_task(
     """
     stage = "Excel 생성"
     try:
-        if task_store.is_cancelled(task_id):
-            task_store.update_task(task_id, status="cancelled")
+        if _stop_if_cancelled(task_id):
             return
         task_store.update_task(task_id, status="processing", progress=15)
         media_kpis = _db_rows_to_media_kpis(rows)
 
-        if task_store.is_cancelled(task_id):
-            task_store.update_task(task_id, status="cancelled")
+        if _stop_if_cancelled(task_id):
             return
         task_store.update_task(task_id, progress=45)
         excel_bytes = _build_excel(media_kpis, period, year, month, company_id)
 
-        if task_store.is_cancelled(task_id):
-            task_store.update_task(task_id, status="cancelled")
+        if _stop_if_cancelled(task_id):
             return
-        filename = f"마케팅분석_{period.replace(' ', '')}.xlsx"
+        filename = _export_filename(period)
 
         if deliver_by == "email" and recipients:
             task_store.update_task(task_id, progress=70)
             stage = "파일 업로드"
-            path = storage_service.upload_bytes(f"exports/{year:04d}/{month:02d}/{task_id}.xlsx", excel_bytes)
+            path = storage_service.upload_bytes(_export_storage_path(year, month, task_id), excel_bytes)
             download_url = storage_service.create_signed_url(path)
 
             task_store.update_task(task_id, progress=85)
@@ -558,18 +592,10 @@ def _delete_periods(
     저장이 실패하면 지운 데이터가 돌아올 곳이 없었다. 지우기 전 상태를 함께 돌려줘
     호출자가 되돌릴 수 있게 한다.
     """
-    db_del = SessionLocal()
-    try:
-        repo = MarketingRepository(db_del, company_id)
+    with _repo_tx(company_id) as repo:
         undo_id, snapshot = repo.snapshot_periods(periods)
         deleted = sum(repo.delete_rows_by_period(y, m) for y, m in periods)
-        db_del.commit()
-        return deleted, undo_id, snapshot
-    except Exception:
-        db_del.rollback()
-        raise
-    finally:
-        db_del.close()
+    return deleted, undo_id, snapshot
 
 
 # 같은 기업의 "삭제 → 저장" 은 한 번에 하나씩 — 두 저장이 겹치면 한쪽의 삭제가 다른 쪽이
@@ -665,7 +691,7 @@ def _run_save_task(
             except Exception:
                 logger.exception("코멘트 저장 실패 (데이터는 저장됨, task=%s)", task_id)
 
-        scope = ", ".join(_period_label(y, m) for y, m in periods)
+        scope = ", ".join(period_label(y, m) for y, m in periods)
         if replace:
             msg = f"{scope}: 기존 {deleted}개 행을 삭제하고 {saved}개 행으로 교체했습니다."
         else:
@@ -781,16 +807,13 @@ def start_export_db_task(
             raise HTTPException(status_code=400, detail=config_error)
         recipients = _clean_recipients(recipient, ctx.user.email)
 
-    db = SessionLocal()
-    try:
-        rows = MarketingRepository(db, ctx.company_id).get_rows_by_period(year, month)
-    finally:
-        db.close()
+    with _repo(ctx.company_id) as repo:
+        rows = repo.get_rows_by_period(year, month)
 
     if not rows:
         raise HTTPException(status_code=404, detail="해당 기간의 데이터가 없습니다.")
 
-    period = _period_label(year, month)
+    period = period_label(year, month)
     task_id = task_store.create_task(
         _KIND_EXPORT,
         progress=5,
@@ -805,7 +828,7 @@ def start_export_db_task(
 
     return {
         "task_id": task_id,
-        "filename": f"마케팅분석_{period.replace(' ', '')}.xlsx",
+        "filename": _export_filename(period),
         "deliver_by": deliver_by,
         "recipients": recipients,
     }
@@ -878,13 +901,7 @@ def get_export_task_result(
         raise HTTPException(status_code=404, detail="이미 내려받았거나 파일이 만료되었습니다.")
 
     task_store.delete_task(task_id, company_id=ctx.company_id)
-    filename = result.get("filename", "마케팅분석.xlsx")
-
-    return StreamingResponse(
-        iter([excel_bytes]),
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"},
-    )
+    return _excel_response(excel_bytes, result.get("filename", "마케팅분석.xlsx"))
 
 
 @router.get("/export-db")
@@ -894,36 +911,24 @@ def export_db_excel(
     ctx: TenantContext = Depends(get_tenant_context),
 ) -> StreamingResponse:
     """DB에 저장된 연월 데이터를 Excel 템플릿으로 내려받기"""
-    db = SessionLocal()
-    try:
-        repo = MarketingRepository(db, ctx.company_id)
+    with _repo(ctx.company_id) as repo:
         rows = repo.get_rows_by_period(year, month)
-    finally:
-        db.close()
 
     media_kpis = _db_rows_to_media_kpis(rows)
-    period = _period_label(year, month)
+    period = period_label(year, month)
 
     if not media_kpis:
         raise HTTPException(status_code=404, detail="해당 기간의 데이터가 없습니다.")
 
     excel_bytes = _build_excel(media_kpis, period, year, month, ctx.company_id)
-    filename = f"마케팅분석_{period.replace(' ', '')}.xlsx"
-    return StreamingResponse(
-        iter([excel_bytes]),
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"},
-    )
+    return _excel_response(excel_bytes, _export_filename(period))
 
 
 @router.get("/periods")
 def get_periods(ctx: TenantContext = Depends(get_tenant_context)) -> list[dict]:
     """저장된 연월 목록 반환"""
-    db = SessionLocal()
-    try:
-        return MarketingRepository(db, ctx.company_id).get_available_periods()
-    finally:
-        db.close()
+    with _repo(ctx.company_id) as repo:
+        return repo.get_available_periods()
 
 
 @router.get("/summary", response_model=ReportResponse)
@@ -937,12 +942,12 @@ def get_summary(
     try:
         repo = MarketingRepository(db, ctx.company_id)
         rows = repo.get_rows_by_period(year, month)
-        report = _build_report(_db_rows_to_media_kpis(rows), _period_label(year, month))
+        report = _build_report(_db_rows_to_media_kpis(rows), period_label(year, month))
         report_dict = report.model_dump()
         report_dict['comment'], report_dict['comment_updated_at'] = repo.get_comment_meta(year, month)
 
         # 기간 비교 블록 — 전월(MoM)·전년동월(YoY). 해당 달 데이터가 없으면 None 그대로.
-        mom_year, mom_month = (year - 1, 12) if month == 1 else (year, month - 1)
+        mom_year, mom_month = previous_month(year, month)
         analysis = AnalysisService(
             db, ctx.company_id, breakdown_enabled=is_feature_enabled(db, CHANGE_FACTOR_FLAG)
         )
@@ -1058,6 +1063,50 @@ def _attach_usual_range(
                 )
 
 
+def _resolve_comment(
+    company_id: int, year: int, month: int, force: bool
+) -> tuple[str, TokenUsage | None, datetime | None, bool]:
+    """집계 → 캐시 조회 → LLM 호출 → 저장. (코멘트, 사용량, 저장 시각, 재사용 여부)를 돌려준다."""
+    db = SessionLocal()
+    try:
+        analysis = AnalysisService(
+            db, company_id, breakdown_enabled=is_feature_enabled(db, CHANGE_FACTOR_FLAG)
+        )
+        periods = analysis.resolve_comment_periods(year, month)
+        comparison = analysis.compare(
+            year,
+            month,
+            periods.prev_year,
+            periods.prev_month,
+            yoy_year=periods.yoy_year,
+            yoy_month=periods.yoy_month,
+        )
+        service = CommentService(llm=build_llm())
+        prompt_hash = comment_cache.fingerprint(service.build_prompt(comparison))
+    except Exception as exc:
+        raise server_error("리포트를 집계하지 못했습니다. 잠시 후 다시 시도해 주세요.", exc)
+    finally:
+        db.close()
+
+    if not force:
+        cached = comment_cache.lookup(
+            year, month, prompt_hash, company_id=company_id
+        )
+        if cached is not None:
+            _, updated_at = _read_comment_meta(year, month, company_id)
+            return cached, None, updated_at, True
+
+    try:
+        result = service.generate_with_usage(comparison)
+    except Exception as exc:
+        raise server_error("코멘트를 생성하지 못했습니다. 잠시 후 다시 시도해 주세요.", exc)
+
+    saved_at = comment_cache.save(
+        year, month, prompt_hash, result.text, company_id=company_id
+    )
+    return result.text, result.usage, saved_at, False
+
+
 @router.post("/comment", dependencies=[Depends(require_tenant_ai_budget)])
 async def update_comment(
     year: int = Query(...),
@@ -1079,49 +1128,10 @@ async def update_comment(
     판단이 왜곡된다. 달력상 그 달에 데이터가 없으면 가장 가까운 보유 월로 대신하고,
     대신한 사실은 프롬프트에 그대로 밝힌다.
     """
-
-    def _resolve() -> tuple[str, TokenUsage | None, datetime | None, bool]:
-        db = SessionLocal()
-        try:
-            analysis = AnalysisService(
-                db, ctx.company_id, breakdown_enabled=is_feature_enabled(db, CHANGE_FACTOR_FLAG)
-            )
-            periods = analysis.resolve_comment_periods(year, month)
-            comparison = analysis.compare(
-                year,
-                month,
-                periods.prev_year,
-                periods.prev_month,
-                yoy_year=periods.yoy_year,
-                yoy_month=periods.yoy_month,
-            )
-            service = CommentService(llm=build_llm())
-            prompt_hash = comment_cache.fingerprint(service.build_prompt(comparison))
-        except Exception as exc:
-            raise server_error("리포트를 집계하지 못했습니다. 잠시 후 다시 시도해 주세요.", exc)
-        finally:
-            db.close()
-
-        if not force:
-            cached = comment_cache.lookup(
-                year, month, prompt_hash, company_id=ctx.company_id
-            )
-            if cached is not None:
-                _, updated_at = _read_comment_meta(year, month, ctx.company_id)
-                return cached, None, updated_at, True
-
-        try:
-            result = service.generate_with_usage(comparison)
-        except Exception as exc:
-            raise server_error("코멘트를 생성하지 못했습니다. 잠시 후 다시 시도해 주세요.", exc)
-
-        saved_at = comment_cache.save(
-            year, month, prompt_hash, result.text, company_id=ctx.company_id
-        )
-        return result.text, result.usage, saved_at, False
-
     # LLM 호출은 수 초가 걸리는 블로킹 작업이라 이벤트 루프에서 돌리면 안 된다.
-    comment, usage, comment_updated_at, cached = await run_in_threadpool(_resolve)
+    comment, usage, comment_updated_at, cached = await run_in_threadpool(
+        _resolve_comment, ctx.company_id, year, month, force
+    )
 
     # 재사용한 코멘트는 토큰을 쓰지 않았다 — 사용량 로그에 호출로 남기면 집계가 부풀고
     # 월 예산이 쓰지도 않은 분량만큼 줄어든다.
@@ -1130,7 +1140,7 @@ async def update_comment(
             log_ai_usage,
             user=ctx.user,
             tool=AI_TOOL_MARKETING_COMMENT,
-            label=_period_label(year, month),
+            label=period_label(year, month),
             usage=usage,
             company_id=ctx.company_id,
         )
@@ -1139,11 +1149,8 @@ async def update_comment(
 
 
 def _read_comment_meta(year: int, month: int, company_id: int) -> tuple[str, datetime | None]:
-    db = SessionLocal()
-    try:
-        return MarketingRepository(db, company_id).get_comment_meta(year, month)
-    finally:
-        db.close()
+    with _repo(company_id) as repo:
+        return repo.get_comment_meta(year, month)
 
 
 @router.post("/upload", response_model=UploadTaskResponse)
@@ -1199,15 +1206,12 @@ async def preview_report(
     file_data: list[FileEntry] = await read_data_uploads(files, allowed_extensions=CSV_EXTENSIONS)
 
     def _analyze() -> dict:
-        db = SessionLocal()
-        try:
-            svc = MarketingService(MarketingRepository(db, ctx.company_id))
+        with _repo(ctx.company_id) as repo:
+            svc = MarketingService(repo)
             conv_files, media_files = svc._classify(file_data)
             # 미리보기도 DB 에 저장한다 — 사람이 기다리는 요청이라 다른 저장이 길면 짧게 기다리고 409
             with _interactive_write(ctx.company_id):
                 return svc.process_and_analyze(conv_files, media_files)
-        finally:
-            db.close()
 
     # 파싱·집계·DB 쓰기는 전부 블로킹이라 이벤트 루프 밖에서 돌린다.
     result = await run_in_threadpool(_analyze)
@@ -1373,7 +1377,7 @@ def _save_excel_sync(
         except Exception:
             logger.exception("코멘트 저장 실패 (데이터는 저장됨)")
 
-    scope = ", ".join(_period_label(y, m) for y, m in periods)
+    scope = ", ".join(period_label(y, m) for y, m in periods)
     if replace:
         msg = f"{scope}: 기존 {deleted}개 행을 삭제하고 {saved}개 행으로 교체했습니다."
     else:
@@ -1384,7 +1388,7 @@ def _save_excel_sync(
         "saved_rows": saved,
         "deleted_rows": deleted if replace else 0,
         "saved_comments": saved_comments,
-        "periods": [_period_label(y, m) for y, m in periods],
+        "periods": [period_label(y, m) for y, m in periods],
         "message": msg,
     }
 
@@ -1455,13 +1459,10 @@ async def export_excel(
     file_data: list[FileEntry] = await read_data_uploads(files, allowed_extensions=CSV_EXTENSIONS)
 
     def _build() -> tuple[bytes, str]:
-        db = SessionLocal()
-        try:
-            svc = MarketingService(MarketingRepository(db, ctx.company_id))
+        with _repo(ctx.company_id) as repo:
+            svc = MarketingService(repo)
             conv_files, media_files = svc._classify(file_data)
             media_kpis, period = svc.process_for_export(conv_files, media_files)
-        finally:
-            db.close()
 
         # 일별 실적은 방금 올린 CSV에서 오지만, 비교 행·예산·코멘트는 DB에만 있다.
         # 기간은 라벨("26년 7월")에서 읽는다.
@@ -1471,9 +1472,4 @@ async def export_excel(
     # CSV 파싱부터 openpyxl 템플릿 채우기까지 전부 블로킹이라 이벤트 루프 밖에서 돌린다.
     excel_bytes, period = await run_in_threadpool(_build)
 
-    filename = f"마케팅분석_{period.replace(' ', '')}.xlsx"
-    return StreamingResponse(
-        iter([excel_bytes]),
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"},
-    )
+    return _excel_response(excel_bytes, _export_filename(period))

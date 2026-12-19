@@ -1,7 +1,6 @@
 import logging
 import time
 from contextlib import asynccontextmanager
-from datetime import date
 
 from apscheduler.executors.pool import ThreadPoolExecutor
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -11,14 +10,15 @@ from fastapi.responses import JSONResponse
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
-from app.core.bff_auth import EXEMPT_PATHS as BFF_EXEMPT_PATHS
-from app.core.clock import local_today
-from app.core.bff_auth import bff_secret_required, has_valid_bff_secret
 from app.core import chunked_upload
+from app.core.bff_auth import EXEMPT_PATHS as BFF_EXEMPT_PATHS
+from app.core.bff_auth import bff_secret_required, has_valid_bff_secret
+from app.core.clock import local_today
 from app.core.database import SessionLocal
 from app.core.errors import GENERIC_SERVER_ERROR, UserFacingError
 from app.core.logging_config import configure_logging
 from app.core.migrations import schema_state, upgrade_to_head
+from app.core.periods import previous_month
 from app.core.rate_limit import limiter
 from app.core.settings import settings
 from app.models.ai_tool_usage_log_model import AIToolUsageLog as _ATUL  # noqa: F401
@@ -83,10 +83,6 @@ scheduler = AsyncIOScheduler(
     job_defaults={"misfire_grace_time": 3600, "coalesce": True, "max_instances": 1},
 )
 
-
-def _local_today() -> date:
-    """크론과 같은 시간대의 오늘 — 컨테이너는 UTC 라 date.today() 는 하루 어긋날 수 있다."""
-    return local_today()
 
 # 관리자 페이지 "기능 플래그" 기본값 — key: (기본값, 설명)
 _DEFAULT_FEATURE_FLAGS: dict[str, tuple[str, str]] = {
@@ -181,11 +177,9 @@ def _auto_send_report() -> None:
     recipients = [r.strip() for r in recipients_raw.split(",") if r.strip()]
     # "지난달"은 한국 날짜 기준이어야 한다. date.today() 는 컨테이너(UTC) 날짜라,
     # 발송 시각을 9시 이전으로 당기면 1일 아침에 전전달 리포트가 나간다.
-    today = _local_today()
-    curr_month = today.month - 1 or 12
-    curr_year = today.year if today.month > 1 else today.year - 1
-    prev_month = curr_month - 1 or 12
-    prev_year = curr_year if curr_month > 1 else curr_year - 1
+    today = local_today()
+    curr_year, curr_month = previous_month(today.year, today.month)
+    prev_year, prev_month = previous_month(curr_year, curr_month)
 
     db = SessionLocal()
     try:

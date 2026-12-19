@@ -37,15 +37,21 @@ router = APIRouter(
 
 # ── 스키마 ────────────────────────────────────────────────────────────────────
 
-class SendReportRequest(BaseModel):
+class _ReportPeriodBody(BaseModel):
+    """발송·미리보기가 함께 받는 값 — 두 요청이 같은 메일을 가리키게 한다."""
+
     curr_year: int
     curr_month: int
     prev_year: int
     prev_month: int
-    recipients: list[EmailStr]
     subject: str = ""
     # '키워드 성과 비교'에서 실어 보낸 요약(선택) — 없으면 리포트는 예전과 같다.
+    # 미리보기는 실제로 나갈 메일과 같아야 한다 — 발송과 같은 요약을 받는다.
     keyword_section: KeywordMailSection | None = None
+
+
+class SendReportRequest(_ReportPeriodBody):
+    recipients: list[EmailStr]
 
     @field_validator("recipients")
     @classmethod
@@ -55,14 +61,8 @@ class SendReportRequest(BaseModel):
         return v
 
 
-class PreviewReportRequest(BaseModel):
-    curr_year: int
-    curr_month: int
-    prev_year: int
-    prev_month: int
-    subject: str = ""
-    # 미리보기는 실제로 나갈 메일과 같아야 한다 — 발송과 같은 요약을 받는다.
-    keyword_section: KeywordMailSection | None = None
+class PreviewReportRequest(_ReportPeriodBody):
+    pass
 
 
 class PreviewReportResponse(BaseModel):

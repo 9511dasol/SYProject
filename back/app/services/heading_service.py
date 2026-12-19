@@ -13,6 +13,7 @@ from typing import NamedTuple
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
+from pydantic import ValidationError
 
 from app.core.settings import settings
 from app.schemas.heading_schema import HeadingResponse
@@ -85,7 +86,6 @@ _PLATFORM_SPECS: dict[str, PlatformSpec] = {
         125,
     ),
 }
-PLATFORM_ORDER: tuple[str, ...] = tuple(_PLATFORM_SPECS)
 _TARGET_COUNT = sum(spec.count for spec in _PLATFORM_SPECS.values())
 
 _PROMPT_BODY = """\
@@ -246,7 +246,6 @@ def _parse_response(
             item["body"] = _fit_body(body, spec.body_max)
     data["headings"] = headings
 
-    from pydantic import ValidationError
     try:
         return HeadingResponse.model_validate(data)
     except ValidationError as exc:

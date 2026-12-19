@@ -90,6 +90,33 @@ class ReportOrchestrator:
         )
         return result.text
 
+    @staticmethod
+    def _default_subject(curr_year: int, curr_month: int) -> str:
+        """제목을 비워 보냈을 때 쓰는 기본 제목."""
+        return f"[마케팅 리포트] {curr_year}년 {curr_month}월 성과 요약"
+
+    def _render(
+        self,
+        curr_year: int,
+        curr_month: int,
+        prev_year: int,
+        prev_month: int,
+        keyword_section: KeywordMailSection | None,
+    ) -> tuple[str, str]:
+        """분석 → 코멘트 → HTML. 미리보기와 발송이 같은 메일을 만들도록 한 곳에서 한다.
+
+        반환값: (코멘트, HTML)
+        """
+        comparison = self.analysis.compare(curr_year, curr_month, prev_year, prev_month)
+        comment = self._comment_for(comparison, curr_year, curr_month)
+        html = self.builder.build(
+            comparison,
+            comment,
+            rank_section=self._rank_section(),
+            keyword_section=keyword_section,
+        )
+        return comment, html
+
     def preview(
         self,
         curr_year: int,
@@ -110,15 +137,9 @@ class ReportOrchestrator:
         순위 표가 붙어 나갔다. 순위는 그 시점의 최신 기록이므로 미리보기와 발송 사이에
         수집이 돌면 값이 바뀔 수 있다 — 템플릿이 "보내는 시점 기준"이라고 밝혀 둔다.
         """
-        if not subject:
-            subject = f"[마케팅 리포트] {curr_year}년 {curr_month}월 성과 요약"
-        comparison = self.analysis.compare(curr_year, curr_month, prev_year, prev_month)
-        comment = self._comment_for(comparison, curr_year, curr_month)
-        html = self.builder.build(
-            comparison,
-            comment,
-            rank_section=self._rank_section(),
-            keyword_section=keyword_section,
+        subject = subject or self._default_subject(curr_year, curr_month)
+        comment, html = self._render(
+            curr_year, curr_month, prev_year, prev_month, keyword_section
         )
         return {"subject": subject, "comment": comment, "html": html}
 
@@ -149,8 +170,7 @@ class ReportOrchestrator:
     ) -> dict:
         """keyword_section 은 사용자가 '키워드 성과 비교'에서 실어 보낸 요약이다(선택).
         월간 자동 발송·관리자 재발송에는 없다 — 그 결과는 서버에 남지 않기 때문이다."""
-        if not subject:
-            subject = f"[마케팅 리포트] {curr_year}년 {curr_month}월 성과 요약"
+        subject = subject or self._default_subject(curr_year, curr_month)
 
         log = ReportLog(
             company_id=self.company_id,
@@ -163,13 +183,9 @@ class ReportOrchestrator:
             status="error",
         )
         try:
-            comparison = self.analysis.compare(curr_year, curr_month, prev_year, prev_month)
-            comment = self._comment_for(comparison, curr_year, curr_month)
-            html = self.builder.build(
-                comparison,
-                comment,
-                rank_section=self._rank_section(),
-                keyword_section=keyword_section,
+            # 분석·코멘트 실패도 발송 기록(status=error)에 남도록 try 안에서 만든다.
+            _, html = self._render(
+                curr_year, curr_month, prev_year, prev_month, keyword_section
             )
             self.mail.send(recipients, subject, html)
             log.status = "sent"

@@ -35,11 +35,8 @@ def max_data_upload_bytes() -> int:
     return settings.MAX_DATA_UPLOAD_MB * 1_024 * 1_024
 
 
-def _too_large(limit_bytes: int) -> HTTPException:
-    return HTTPException(
-        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-        detail=f"파일 크기가 {limit_bytes // (1_024 * 1_024)}MB를 초과합니다.",
-    )
+#: 413 응답은 조각 업로드와 같은 문구를 쓴다 — 만드는 곳은 chunked_upload 하나다.
+too_large = chunked_upload.too_large
 
 
 def check_content_length(request: Request, *, limit_bytes: int | None = None) -> None:
@@ -47,7 +44,7 @@ def check_content_length(request: Request, *, limit_bytes: int | None = None) ->
     limit = limit_bytes if limit_bytes is not None else max_data_upload_bytes()
     raw = request.headers.get("content-length")
     if raw and raw.isdigit() and int(raw) > limit:
-        raise _too_large(limit)
+        raise too_large(limit)
 
 
 def _check_extension(filename: str, allowed: frozenset[str]) -> None:
@@ -85,7 +82,7 @@ async def read_data_upload(
     else:
         content = await file.read(limit + 1)
     if len(content) > limit:
-        raise _too_large(limit)
+        raise too_large(limit)
     if not content:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail=f"빈 파일입니다: {filename}"
@@ -114,7 +111,7 @@ async def read_data_uploads(
         content = await read_data_upload(file, allowed_extensions=allowed_extensions)
         total += len(content)
         if total > limit:
-            raise _too_large(limit)
+            raise too_large(limit)
         entries.append((content, file.filename or ""))
 
     return entries

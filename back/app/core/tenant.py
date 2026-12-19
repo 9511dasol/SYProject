@@ -168,13 +168,10 @@ def get_tenant_context(
     company = db.get(Company, company_id)
     if company is None:
         raise reject(status.HTTP_404_NOT_FOUND, "기업을 찾을 수 없습니다.", "unknown_company", str(company_id))
-    is_view = True
 
     endpoint = request.scope.get("endpoint")
-    blocked = (
-        is_view
-        and request.method not in _VIEW_METHODS
-        and not getattr(endpoint, "_tenant_view_safe", False)
+    blocked = request.method not in _VIEW_METHODS and not getattr(
+        endpoint, "_tenant_view_safe", False
     )
 
     # dev 의 기업 데이터 열람은 반드시 감사 로그에 남긴다 — 기획 확정 사항.
@@ -195,7 +192,7 @@ def get_tenant_context(
     )
     if blocked:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=VIEW_READ_ONLY_DETAIL)
-    return TenantContext(user=current_user, company_id=company_id, is_view=is_view)
+    return TenantContext(user=current_user, company_id=company_id, is_view=True)
 
 
 def get_admin_tenant_context(

@@ -236,7 +236,7 @@ def _insert_skip_existing(table, conn, keys, data_iter) -> int:
     return inserted
 
 
-def _insert_in_chunks(db_df: pd.DataFrame, chunk_size: int = _INSERT_CHUNK_SIZE) -> None:
+def _insert_in_chunks(db_df: pd.DataFrame) -> None:
     """대량 INSERT를 작은 트랜잭션으로 나눠 커넥션 리셋(WinError 10054) 위험을 줄인다.
 
     건너뛴 행(이미 있던 키)이 있으면 저장하려던 값과 DB 값을 맞춰 본다 — 재시도로 이미 들어간
@@ -244,8 +244,8 @@ def _insert_in_chunks(db_df: pd.DataFrame, chunk_size: int = _INSERT_CHUNK_SIZE)
     뒤라 저장 실패 복구(_rewrite_rows)를 부르지 않는다 — 남의 행을 지우지 않는다.
     """
     inserted = 0
-    for start in range(0, len(db_df), chunk_size):
-        inserted += _insert_chunk(db_df.iloc[start : start + chunk_size])
+    for start in range(0, len(db_df), _INSERT_CHUNK_SIZE):
+        inserted += _insert_chunk(db_df.iloc[start : start + _INSERT_CHUNK_SIZE])
     if inserted < len(db_df):
         _check_skipped_rows(db_df)
 
@@ -428,6 +428,49 @@ def restore_rows(rows: list[dict], *, company_id: int) -> int:
         return _rewrite_rows(rows, company_id=company_id)
 
 
+def _total_columns() -> list:
+    """기간·매체 합계 조회가 함께 쓰는 SUM 컬럼 목록."""
+    return [
+        func.sum(MarketingData.impressions).label("impressions"),
+        func.sum(MarketingData.clicks).label("clicks"),
+        func.sum(MarketingData.cost).label("cost"),
+        func.sum(total_conv_expr()).label("total_conv"),
+        func.sum(MarketingData.conversion_revenue).label("revenue"),
+        func.sum(MarketingData.signup).label("signup"),
+        func.sum(MarketingData.purchase).label("purchase"),
+        func.sum(MarketingData.apply).label("apply"),
+    ]
+
+
+def _totals_dict(r) -> dict:
+    """_total_columns() 조회 결과 한 행 → 합계 dict."""
+    return {
+        "impressions": int(r.impressions or 0),
+        "clicks": int(r.clicks or 0),
+        "cost": float(r.cost or 0),
+        "conversions": float(r.total_conv or 0),  # 행마다 규칙 적용 후 합계
+        "revenue": float(r.revenue or 0),
+        "signup": float(r.signup or 0),
+        "purchase": float(r.purchase or 0),
+        "apply": float(r.apply or 0),
+    }
+
+
+def _empty_overview(year: int, month: int) -> dict:
+    """list_period_overview 한 칸의 기본값 — 데이터 행도 메타도 없는 상태."""
+    return {
+        "year": year,
+        "month": month,
+        "row_count": 0,
+        "first_date": None,
+        "last_date": None,
+        "has_comment": False,
+        "comment_updated_at": None,
+        "has_excel": False,
+        "has_budget": False,
+    }
+
+
 class MarketingRepository:
     """마케팅 실적·기간 메타 저장소 — 모든 읽기·쓰기가 생성 시 받은 기업 범위다.
 
@@ -484,28 +527,6 @@ class MarketingRepository:
         if not records:
             return 0, {}, ""
         return self._upsert(pd.DataFrame(records))
-
-    def save_dataframe(self, df: pd.DataFrame) -> tuple[int, dict, str]:
-        """CSV DataFrame을 DB 컬럼명으로 변환 후 UPSERT (레거시 경로 호환용)"""
-        mapping = {
-            "일별": "report_date",
-            "시트명": "campaign_type",
-            "노출수": "impressions",
-            "클릭수": "clicks",
-            "총비용": "cost",
-            "총 전환수": "conversions",
-            "총 전환매출액(원)": "conversion_revenue",
-        }
-        db_df = df.rename(columns=mapping).copy()
-        for col in mapping.values():
-            if col not in db_df.columns:
-                db_df[col] = 0
-        for col in ("signup", "purchase", "apply"):
-            if col not in db_df.columns:
-                db_df[col] = 0.0
-        db_df = db_df[list(mapping.values()) + ["signup", "purchase", "apply"]]
-        db_df["report_date"] = pd.to_datetime(db_df["report_date"]).dt.date
-        return self._upsert(db_df)
 
     def save_mapped_dataframe(self, df: pd.DataFrame) -> tuple[int, dict, str]:
         """이미 DB 컬럼명으로 매핑된 DataFrame을 UPSERT (Excel 불러오기용)"""
@@ -684,6 +705,16 @@ class MarketingRepository:
             .first()
         )
 
+    def _get_or_create_period_meta(self, year: int, month: int) -> MarketingPeriodMeta:
+        """기간 메타 행을 찾고, 없으면 빈 코멘트로 새로 만들어 세션에 올린다."""
+        row = self._get_period_meta(year, month)
+        if row is None:
+            row = MarketingPeriodMeta(
+                company_id=self.company_id, year=year, month=month, comment=""
+            )
+            self.db.add(row)
+        return row
+
     def get_comment_meta(self, year: int, month: int) -> tuple[str, datetime | None]:
         row = self._get_period_meta(year, month)
         if not row:
@@ -729,19 +760,7 @@ class MarketingRepository:
         """해당 기간의 매체별 예산을 통째로 교체한다. 빈 dict 를 주면 설정을 지운다."""
         value = {str(k): float(v) for k, v in budgets.items()} or None
 
-        row = self._get_period_meta(year, month)
-        if row:
-            row.media_budgets = value
-        else:
-            self.db.add(
-                MarketingPeriodMeta(
-                    company_id=self.company_id,
-                    year=year,
-                    month=month,
-                    comment="",
-                    media_budgets=value,
-                )
-            )
+        self._get_or_create_period_meta(year, month).media_budgets = value
 
     def get_excel_content(self, year: int, month: int) -> bytes | None:
         """Supabase Storage에서 해당 연월의 엑셀 원본을 가져온다."""
@@ -775,26 +794,13 @@ class MarketingRepository:
 
         comment_updated_at = datetime.now(timezone.utc) if comment is not None else None
 
-        row = self._get_period_meta(year, month)
-        if row:
-            if comment is not None:
-                row.comment = comment
-                row.comment_updated_at = comment_updated_at
-                row.comment_prompt_hash = comment_prompt_hash
-            if excel_path is not None:
-                row.excel_path = excel_path
-        else:
-            self.db.add(
-                MarketingPeriodMeta(
-                    company_id=self.company_id,
-                    year=year,
-                    month=month,
-                    comment=comment or "",
-                    comment_updated_at=comment_updated_at,
-                    comment_prompt_hash=comment_prompt_hash if comment is not None else None,
-                    excel_path=excel_path,
-                )
-            )
+        row = self._get_or_create_period_meta(year, month)
+        if comment is not None:
+            row.comment = comment
+            row.comment_updated_at = comment_updated_at
+            row.comment_prompt_hash = comment_prompt_hash
+        if excel_path is not None:
+            row.excel_path = excel_path
         return comment_updated_at
 
     def get_comment_for_prompt(self, year: int, month: int, prompt_hash: str) -> str | None:
@@ -825,20 +831,13 @@ class MarketingRepository:
             .group_by(year_col, month_col)
             .all()
         )
-        overview: dict[tuple[int, int], dict] = {
-            (int(r.year), int(r.month)): {
-                "year": int(r.year),
-                "month": int(r.month),
-                "row_count": int(r.row_count),
-                "first_date": r.first_date.isoformat() if r.first_date else None,
-                "last_date": r.last_date.isoformat() if r.last_date else None,
-                "has_comment": False,
-                "comment_updated_at": None,
-                "has_excel": False,
-                "has_budget": False,
-            }
-            for r in rows
-        }
+        overview: dict[tuple[int, int], dict] = {}
+        for r in rows:
+            entry = _empty_overview(int(r.year), int(r.month))
+            entry["row_count"] = int(r.row_count)
+            entry["first_date"] = r.first_date.isoformat() if r.first_date else None
+            entry["last_date"] = r.last_date.isoformat() if r.last_date else None
+            overview[(entry["year"], entry["month"])] = entry
 
         for meta in (
             self.db.query(MarketingPeriodMeta)
@@ -846,17 +845,9 @@ class MarketingRepository:
             .all()
         ):
             key = (meta.year, meta.month)
-            entry = overview.setdefault(key, {
-                "year": meta.year,
-                "month": meta.month,
-                "row_count": 0,
-                "first_date": None,
-                "last_date": None,
-                "has_comment": False,
-                "comment_updated_at": None,
-                "has_excel": False,
-                "has_budget": False,
-            })
+            entry = overview.get(key)
+            if entry is None:
+                entry = overview[key] = _empty_overview(meta.year, meta.month)
             entry["has_comment"] = bool(meta.comment)
             entry["comment_updated_at"] = meta.comment_updated_at
             entry["has_excel"] = bool(meta.excel_path)
@@ -928,31 +919,13 @@ class MarketingRepository:
         다른 달을 복사해 만들 때, 복사본에 남은 옛 전월 숫자를 이걸로 덮어쓴다.
         """
         r = (
-            self.db.query(
-                func.sum(MarketingData.impressions).label("impressions"),
-                func.sum(MarketingData.clicks).label("clicks"),
-                func.sum(MarketingData.cost).label("cost"),
-                func.sum(total_conv_expr()).label("total_conv"),
-                func.sum(MarketingData.conversion_revenue).label("revenue"),
-                func.sum(MarketingData.signup).label("signup"),
-                func.sum(MarketingData.purchase).label("purchase"),
-                func.sum(MarketingData.apply).label("apply"),
-            )
+            self.db.query(*_total_columns())
             .filter(MarketingData.company_id == self.company_id, in_month(year, month))
             .one()
         )
         if r.impressions is None and r.clicks is None and r.cost is None:
             return None
-        return {
-            "impressions": int(r.impressions or 0),
-            "clicks": int(r.clicks or 0),
-            "cost": float(r.cost or 0),
-            "conversions": float(r.total_conv or 0),  # 행마다 규칙 적용 후 합계
-            "revenue": float(r.revenue or 0),
-            "signup": float(r.signup or 0),
-            "purchase": float(r.purchase or 0),
-            "apply": float(r.apply or 0),
-        }
+        return _totals_dict(r)
 
     def get_media_totals(self, year: int, month: int) -> dict[str, dict]:
         """해당 연월의 매체별 합계 {campaign_type: get_period_totals 형태}. 없으면 빈 dict.
@@ -961,32 +934,10 @@ class MarketingRepository:
         통합문서에서 끌어오는데, 받는 사람에게 그 파일이 없어 빈칸이 되기 때문이다.
         """
         rows = (
-            self.db.query(
-                MarketingData.campaign_type,
-                func.sum(MarketingData.impressions).label("impressions"),
-                func.sum(MarketingData.clicks).label("clicks"),
-                func.sum(MarketingData.cost).label("cost"),
-                func.sum(total_conv_expr()).label("total_conv"),
-                func.sum(MarketingData.conversion_revenue).label("revenue"),
-                func.sum(MarketingData.signup).label("signup"),
-                func.sum(MarketingData.purchase).label("purchase"),
-                func.sum(MarketingData.apply).label("apply"),
-            )
+            self.db.query(MarketingData.campaign_type, *_total_columns())
             .filter(MarketingData.company_id == self.company_id, in_month(year, month))
             .group_by(MarketingData.campaign_type)
             .all()
         )
-        return {
-            r.campaign_type: {
-                "impressions": int(r.impressions or 0),
-                "clicks": int(r.clicks or 0),
-                "cost": float(r.cost or 0),
-                "conversions": float(r.total_conv or 0),  # 행마다 규칙 적용 후 합계
-                "revenue": float(r.revenue or 0),
-                "signup": float(r.signup or 0),
-                "purchase": float(r.purchase or 0),
-                "apply": float(r.apply or 0),
-            }
-            for r in rows
-        }
+        return {r.campaign_type: _totals_dict(r) for r in rows}
 

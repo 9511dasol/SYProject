@@ -15,7 +15,8 @@
 놓친다(가상 하락 15%를 20개 계열 모두 놓침). 그래서
 - 최근 7일 평균(요일 보정)을, 그 7일과 겹치지 않는 직전 56일의 7일 평균 분포와 비교하고
 - |z| ≥ 3 이 같은 방향으로 3일 이어지면 사건으로 본다.
-일별 z(`daily_z`)는 차트에 점을 찍는 용도로만 쓴다.
+일별 z(`daily_z`)는 진단·테스트용이다 — 운영 코드는 부르지 않는다(차트 띠·점은
+usual_range_service._band 가 build_baseline/usual_range 로 만든다).
 
 원형과 다른 점 하나 — 평균 내기 전에 하루 값을 일별 |z| 6 상당에서 자른다. 자르지
 않으면 하루 튄 날(평소의 5배) 하나가 7일 평균을 일주일 내내 끌어올려 "지속 이탈"로
@@ -80,28 +81,6 @@ def fill_daily(series: Series) -> list[tuple[date, float]]:
     ]
 
 
-# ── 순위 알림 허용 오차 자동값 (B7) ──────────────────────────────────────────
-
-AUTO_TOLERANCE_K = 2.0  # MAD 표준편차 환산값의 몇 배까지를 평소 흔들림으로 볼지
-AUTO_TOLERANCE_MIN = (
-    0.3  # 안정적인 키워드도 이보다 좁히지 않는다 — 소수점 흔들림까지 이탈로 세지 않게
-)
-AUTO_TOLERANCE_MAX = (
-    2.0  # 출렁이는 키워드도 이보다 넓히지 않는다 — 진짜 하락을 덮지 않게
-)
-
-
-def auto_tolerance(ranks: Sequence[float]) -> float:
-    """순위 알림 허용 오차 자동값 = 2 × 1.4826 × MAD(최근 평균 순위), 0.3 ~ 2.0 (기획 4-4).
-
-    가상 수치: 안정적인 키워드 0.30, 출렁이는 키워드 1.78 (현재는 둘 다 고정 0.5).
-    MAD 라 하락이 시작된 며칠이 섞여도 값이 크게 부풀지 않는다.
-    """
-    med = st.median(ranks)
-    spread = 1.4826 * st.median(abs(r - med) for r in ranks)
-    return min(AUTO_TOLERANCE_MAX, max(AUTO_TOLERANCE_MIN, AUTO_TOLERANCE_K * spread))
-
-
 # ── 기준선 ────────────────────────────────────────────────────────────────────
 
 
@@ -126,6 +105,12 @@ class Baseline:
         return max(0.0, (self.median - half) * idx), (self.median + half) * idx
 
 
+def _median_mad(values: Sequence[float]) -> tuple[float, float]:
+    """중앙값과 흩어짐(MAD, 하한: 중앙값의 MAD_FLOOR_RATIO)."""
+    med = st.median(values)
+    return med, max(st.median(abs(x - med) for x in values), MAD_FLOOR_RATIO * abs(med))
+
+
 def _weekday_index(history: Sequence[tuple[int, float]]) -> dict[int, float] | None:
     overall = st.median(v for _, v in history)
     if overall <= 0:
@@ -148,8 +133,7 @@ def build_baseline(history: Series) -> Baseline | None:
     if index is None:
         return None
     adjusted = [v / index[w] for w, v in pairs]
-    med = st.median(adjusted)
-    mad = max(st.median(abs(x - med) for x in adjusted), MAD_FLOOR_RATIO * abs(med))
+    med, mad = _median_mad(adjusted)
     if mad <= 0:
         return None
     return Baseline(
@@ -161,7 +145,10 @@ def build_baseline(history: Series) -> Baseline | None:
 
 
 def daily_z(series: Series, window: int = WINDOW_DAYS) -> list[tuple[date, float]]:
-    """날짜별 일별 z — 그날 값을 직전 window 일과 비교. **차트 점 표시용**(판정에 쓰지 않는다)."""
+    """날짜별 일별 z — 그날 값을 직전 window 일과 비교. **진단·테스트용**(판정에 쓰지 않는다).
+
+    운영 코드는 부르지 않는다 — 차트 띠·점은 usual_range_service._band 가 만든다.
+    """
     days = fill_daily(series)
     out = []
     for i in range(window, len(days)):
@@ -174,8 +161,7 @@ def daily_z(series: Series, window: int = WINDOW_DAYS) -> list[tuple[date, float
 
 def _clipper(adjusted: Sequence[float]):
     """요일 보정값을 일별 평소 범위(중앙값 ± SPIKE_CLIP_Z 표준편차 상당)로 자르는 함수."""
-    med = st.median(adjusted)
-    mad = max(st.median(abs(x - med) for x in adjusted), MAD_FLOOR_RATIO * abs(med))
+    med, mad = _median_mad(adjusted)
     half = SPIKE_CLIP_Z * mad / Z_SCALE
     return lambda x: min(max(x, med - half), med + half)
 
@@ -206,8 +192,7 @@ def weekly_z(
             sum(adjusted[j : j + smooth]) / smooth
             for j in range(len(adjusted) - smooth + 1)
         ]
-        med = st.median(means)
-        mad = max(st.median(abs(x - med) for x in means), MAD_FLOOR_RATIO * abs(med))
+        med, mad = _median_mad(means)
         if mad <= 0:
             continue
         recent = [clip(v / index[d.weekday()]) for d, v in days[hi : i + 1]]
@@ -244,6 +229,17 @@ def _step_start(days: Sequence[tuple[date, float]], lo: int, hi: int, end: int) 
     return best_k
 
 
+@dataclass(slots=True)
+class _Run:
+    """같은 방향 판정을 묶은 것 하나 — 묶는 동안 end 와 zs 가 늘어난다."""
+
+    direction: int  # +1 상승 · -1 하락
+    run_first: date  # 연속 판정이 시작된 날
+    detected: date  # 판정이 확정된 날
+    end: date  # 마지막으로 판정된 날
+    zs: list[float]  # 판정된 날들의 z
+
+
 def detect_events(
     series: Series,
     *,
@@ -269,34 +265,34 @@ def detect_events(
     # 변화 시작일 추정 — 요일 보정값의 계단
     events = []
     for g in groups:
-        first = position[g["run_first"]]
+        first = position[g.run_first]
         base_end = first - smooth + 1  # 판정 첫날의 기준선 창 끝(배타)
         base = build_baseline(days[max(0, base_end - window) : base_end])
         if base is not None:
             adjusted = [(d, base.adjusted(v, d.weekday())) for d, v in days]
         else:
             adjusted = list(days)
-        events.append(_event(g, adjusted, first, position[g["end"]] + 1))
+        events.append(_event(g, adjusted, first, position[g.end] + 1))
     return events
 
 
 def _event(
-    g: dict, values: Sequence[tuple[date, float]], first: int, end: int
+    g: _Run, values: Sequence[tuple[date, float]], first: int, end: int
 ) -> Event:
     """묶인 판정 하나를 사건으로 — 시작일은 판정 첫날 앞 START_LOOKBACK_DAYS 일 안의 계단."""
     lo = max(0, first - START_LOOKBACK_DAYS)
     return Event(
         start=values[_step_start(values, lo, first, end)][0],
-        detected=g["detected"],
-        end=g["end"],
-        direction=g["direction"],
-        mean_z=round(sum(g["zs"]) / len(g["zs"]), 1),
+        detected=g.detected,
+        end=g.end,
+        direction=g.direction,
+        mean_z=round(sum(g.zs) / len(g.zs), 1),
     )
 
 
 def _group_runs(
     zs: Sequence[tuple[date, float]], sustain_z: float, sustain_days: int, gap_days: int
-) -> list[dict]:
+) -> list[_Run]:
     """z 계열에서 연속 판정을 찾아 사건 단위로 묶는다 (합산·비율 지표 공통)."""
     # 1) 연속 판정 → (방향, 연속 첫날, 확정일, 이 날의 z)
     flagged: list[tuple[int, date, date, float]] = []
@@ -311,26 +307,18 @@ def _group_runs(
             flagged.append((direction, run_start, d, z))
 
     # 2) 사건으로 묶기
-    groups: list[dict] = []
+    groups: list[_Run] = []
     for direction, run_first, day, z in flagged:
         last = groups[-1] if groups else None
         if (
             last
-            and last["direction"] == direction
-            and (run_first - last["end"]).days <= gap_days
+            and last.direction == direction
+            and (run_first - last.end).days <= gap_days
         ):
-            last["end"] = day
-            last["zs"].append(z)
+            last.end = day
+            last.zs.append(z)
         else:
-            groups.append(
-                {
-                    "direction": direction,
-                    "run_first": run_first,
-                    "detected": day,
-                    "end": day,
-                    "zs": [z],
-                }
-            )
+            groups.append(_Run(direction, run_first, day, day, [z]))
 
     return groups
 
@@ -403,8 +391,7 @@ def ratio_weekly_z(
         ]
         if len(base) < (window - smooth + 1) // 2:
             continue
-        med = st.median(base)
-        mad = max(st.median(abs(x - med) for x in base), MAD_FLOOR_RATIO * abs(med))
+        med, mad = _median_mad(base)
         if mad <= 0:
             continue
         out.append((days[i][0], Z_SCALE * (recent - med) / mad))
@@ -435,6 +422,6 @@ def detect_ratio_events(
             last = num / den
         rates.append((day, last))
     return [
-        _event(g, rates, position[g["run_first"]], position[g["end"]] + 1)
+        _event(g, rates, position[g.run_first], position[g.end] + 1)
         for g in _group_runs(zs, sustain_z, sustain_days, gap_days)
     ]

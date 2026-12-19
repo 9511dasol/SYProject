@@ -17,7 +17,7 @@ from datetime import date
 
 import pandas as pd
 
-from app.services.rank.base import RankObservation
+from app.services.rank.base import RankObservation, normalize_keyword, safe_text
 
 # 헤더 탐색은 파일 앞부분만 본다 — 보고서 제목·기간 행이 위에 몇 줄 있을 수 있다.
 _HEADER_SCAN_ROWS = 10
@@ -49,17 +49,6 @@ def _normalize_label(v) -> str:
     s = "" if v is None else str(v)
     s = re.sub(r"\(.*?\)", "", s)
     return re.sub(r"\s+", "", s).lower()
-
-
-def _safe_text(v) -> str:
-    """셀 값을 사람이 읽는 문자열로. pandas 의 결측값 표기는 빈 문자열로 떨군다."""
-    s = "" if v is None else str(v).strip()
-    return "" if s in ("nan", "None", "NaN") else s
-
-
-def normalize_keyword(v) -> str:
-    """키워드 매칭용: 공백 제거 + 소문자화. 네이버는 키워드 내 공백을 구분하지 않는다."""
-    return re.sub(r"\s+", "", _safe_text(v)).lower()
 
 
 def _normalize_device(v) -> str:
@@ -210,7 +199,7 @@ def parse_rank_report(
     for _, row in df.iloc[header_row + 1 :].iterrows():
         if _is_repeated_header(row, cols):
             continue
-        raw = _safe_text(row.iloc[cols["keyword"]])
+        raw = safe_text(row.iloc[cols["keyword"]])
         keyword = normalize_keyword(raw)
         if not keyword or keyword in _TOTAL_MARKERS:
             continue

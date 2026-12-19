@@ -107,15 +107,10 @@ def ensure_company_access(db: Session, user: User) -> None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="소속 기업이 비활성화되었습니다."
         )
-    if company.is_trial and company.expires_at is not None:
-        expires = company.expires_at
-        if expires.tzinfo is None:
-            # SQLite 등 일부 백엔드는 naive 로 돌려준다 — 저장은 항상 UTC 기준.
-            expires = expires.replace(tzinfo=timezone.utc)
-        if datetime.now(timezone.utc) >= expires:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED, detail="체험 기간이 종료되었습니다."
-            )
+    if company.is_trial_expired(datetime.now(timezone.utc)):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="체험 기간이 종료되었습니다."
+        )
 
 
 def get_current_user(

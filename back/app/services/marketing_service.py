@@ -1,5 +1,4 @@
 import io
-import math
 import re
 import pandas as pd
 from app.repositories.marketing_repo import MarketingRepository
@@ -65,13 +64,6 @@ def _to_date(val) -> pd.Timestamp | None:
         except ValueError:
             continue
     return None
-
-
-def _safe(val) -> float:
-    """NaN·Inf → 0 변환"""
-    if isinstance(val, float) and (math.isnan(val) or math.isinf(val)):
-        return 0.0
-    return float(val) if val is not None else 0.0
 
 
 def _is_kakao(df: pd.DataFrame) -> bool:
@@ -267,9 +259,6 @@ class MarketingService:
             period = _period_from_content(content)
             if period is not None:
                 self.current_period = period
-
-    def _media_name(self, campaign_type: str) -> str:
-        return NAVER_CAMPAIGN_MAP.get(str(campaign_type), "카카오SA")
 
     # ------------------------------------------------------------------ #
     # KPI 계산                                                             #

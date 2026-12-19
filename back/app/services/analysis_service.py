@@ -3,12 +3,12 @@ from collections import Counter
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
-from functools import cached_property
 
 from sqlalchemy import func
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.core.periods import previous_month
 from app.models.marketing_model import (
     MarketingData,
     derived_kpis,
@@ -23,6 +23,7 @@ from app.services.insight.change_start import (
     find_change_start,
 )
 from app.services.insight.decomposition import (
+    Cell,
     Decomposition,
     Factor,
     MediaPeriod,
@@ -138,29 +139,27 @@ def change_start_window(
     return month_bounds(base_year, base_month)[0], month_bounds(year, month)[1]
 
 
+def _top_cells(decomposition: Decomposition) -> list[Cell]:
+    """변화 시작일을 찾을 상위 요인 칸 — 끌어내린 쪽 다음에 받친 쪽 순서."""
+    d = decomposition
+    return [c for c in (*d.drags(), *d.supports()) if c.factor in DETECTABLE_FACTORS]
+
+
 def attach_change_starts(
-    breakdown: ChangeBreakdown | None, daily: dict[str, list[DailyMetrics]]
-) -> ChangeBreakdown | None:
+    breakdown: ChangeBreakdown, daily: dict[str, list[DailyMetrics]]
+) -> ChangeBreakdown:
     """상위 요인마다 일별 값에서 변화 시작일을 찾아 붙인다."""
-    if breakdown is None:
-        return None
-    d = breakdown.decomposition
     starts: dict[tuple[str, Factor], ChangeStart] = {}
-    for cell in (*d.drags(), *d.supports()):
-        if cell.factor not in DETECTABLE_FACTORS:
-            continue
+    for cell in _top_cells(breakdown.decomposition):
         found = find_change_start(daily.get(cell.media, []), cell.factor, cell.amount)
         if found is not None:
             starts[(cell.media, cell.factor)] = found
     return replace(breakdown, change_starts=starts)
 
 
-def top_cell_media(breakdown: ChangeBreakdown | None) -> set[str]:
+def top_cell_media(breakdown: ChangeBreakdown) -> set[str]:
     """변화 시작일을 찾을 매체 — 일별 조회를 그 매체로만 좁힌다."""
-    if breakdown is None:
-        return set()
-    d = breakdown.decomposition
-    return {c.media for c in (*d.drags(), *d.supports()) if c.factor in DETECTABLE_FACTORS}
+    return {c.media for c in _top_cells(breakdown.decomposition)}
 
 
 def _media_periods(kpis: dict[str, MediaKPI]) -> dict[str, MediaPeriod]:
@@ -470,10 +469,7 @@ class AnalysisService:
         self.db = db
         self.company_id = company_id
         self.breakdown_enabled = breakdown_enabled
-
-    @cached_property
-    def _usual_revenue_cache(self) -> dict[tuple[int, int], frozenset[str]]:
-        return {}
+        self._usual_revenue_cache: dict[tuple[int, int], frozenset[str]] = {}
 
     def usual_revenue_media(self, year: int, month: int) -> frozenset[str]:
         """평소 매출이 잡히는 매체 — year-month 리포트 달까지의 월별 매출로 판정한다(A9).
@@ -646,9 +642,7 @@ class AnalysisService:
         has_yoy=False 로 기존과 완전히 같게 동작한다(리포트 메일 경로는 그대로).
         """
         if prev2_year is None or prev2_month is None:
-            prev2_year, prev2_month = (
-                (prev_year - 1, 12) if prev_month == 1 else (prev_year, prev_month - 1)
-            )
+            prev2_year, prev2_month = previous_month(prev_year, prev_month)
 
         curr_map = _query_kpis(self.db, curr_year, curr_month, self.company_id)
         prev_map = _query_kpis(self.db, prev_year, prev_month, self.company_id)

@@ -22,9 +22,8 @@ from datetime import date, timedelta
 
 from app.core.clock import local_today
 from app.core.settings import settings
-from app.services.rank.base import RankObservation, RankProviderError
+from app.services.rank.base import RankObservation, RankProviderError, normalize_keyword
 from app.services.rank.naver_client import ERR_BAD_REQUEST, NaverSearchAdClient
-from app.services.rank.report_parser import normalize_keyword
 
 logger = logging.getLogger(__name__)
 

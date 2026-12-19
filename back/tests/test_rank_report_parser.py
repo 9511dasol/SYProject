@@ -11,11 +11,8 @@ from datetime import date
 import pandas as pd
 import pytest
 
-from app.services.rank.report_parser import (
-    RankReportParseError,
-    normalize_keyword,
-    parse_rank_report,
-)
+from app.services.rank.base import normalize_keyword
+from app.services.rank.report_parser import RankReportParseError, parse_rank_report
 
 STAT_DATE = date(2026, 11, 17)
 

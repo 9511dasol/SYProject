@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
 
+from app.core.clock import aware_utc
 from app.core.security import hash_password, verify_password
 from app.core.settings import settings
 from app.models.user_model import User
@@ -16,15 +17,6 @@ class AccountLockedError(Exception):
     def __init__(self, retry_after_seconds: int):
         self.retry_after_seconds = retry_after_seconds
         super().__init__(f"계정이 잠겼습니다. {retry_after_seconds}초 후 다시 시도하세요.")
-
-
-def _as_utc(value: datetime) -> datetime:
-    """naive datetime을 UTC로 간주해 aware로 맞춘다.
-
-    Postgres의 TIMESTAMPTZ는 aware 값을 돌려주지만 SQLite 등 일부 백엔드는 naive를
-    돌려줘서, 그대로 비교하면 TypeError가 난다.
-    """
-    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
 
 
 class UserRepository:
@@ -97,7 +89,7 @@ class UserRepository:
 
         now = datetime.now(timezone.utc)
         if user.locked_until is not None:
-            locked_until = _as_utc(user.locked_until)
+            locked_until = aware_utc(user.locked_until)
             if locked_until > now:
                 raise AccountLockedError(int((locked_until - now).total_seconds()) + 1)
 

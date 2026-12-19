@@ -6,6 +6,7 @@
 
 from datetime import datetime
 
+import pandas as pd
 import pytest
 
 from app.services.excel_reader_service import (
@@ -173,8 +174,9 @@ class TestMultiPeriod:
     def two_month_xlsx(self, make_report_xlsx):
         return make_report_xlsx(period="", cells={**self._cells(5), **self._cells(6)})
 
-    def test_list_periods_in_sheet_order(self, two_month_xlsx):
-        assert ExcelReaderService().list_periods(two_month_xlsx) == ["26년 5월", "26년 6월"]
+    def test_read_reports_in_sheet_order(self, two_month_xlsx):
+        reports = ExcelReaderService().read_reports(two_month_xlsx)
+        assert [r["period"] for r in reports] == ["26년 5월", "26년 6월"]
 
     def test_read_reports_returns_one_per_period(self, two_month_xlsx):
         reports = ExcelReaderService().read_reports(two_month_xlsx)
@@ -194,9 +196,12 @@ class TestMultiPeriod:
         with pytest.raises(ValueError, match="26년 7월"):
             ExcelReaderService().read_reports(two_month_xlsx, periods=["26년 7월"])
 
-    def test_reports_to_db_dataframe_keeps_both_months(self, two_month_xlsx):
+    def test_to_db_dataframe_per_report_keeps_both_months(self, two_month_xlsx):
         svc = ExcelReaderService()
-        df = svc.reports_to_db_dataframe(svc.read_reports(two_month_xlsx))
+        df = pd.concat(
+            [svc.to_db_dataframe(r) for r in svc.read_reports(two_month_xlsx)],
+            ignore_index=True,
+        )
 
         assert sorted(df["report_date"]) == ["2026-05-01", "2026-06-01"]
         assert set(df["campaign_type"]) == {"네이버SA"}

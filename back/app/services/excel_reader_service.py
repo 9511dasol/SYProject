@@ -58,6 +58,16 @@ class _Grid:
         return self._cells.get((row, col))
 
 
+def _find_col(headers: list[str], predicate, default):
+    """조건에 맞는 첫 헤더의 위치. 없으면 default."""
+    return next((i for i, h in enumerate(headers) if predicate(h)), default)
+
+
+def _row_num(row: list, col: int | None) -> float:
+    """행의 col 번째 값을 숫자로. 열이 없거나 행이 짧으면 0."""
+    return _safe(row[col] if col is not None and col < len(row) else None)
+
+
 # summary 시트 row 6 컬럼 순서 (col 2~21, 0-indexed offset 0~19)
 SA_TOTAL_COLS = [
     "date", "impressions", "clicks", "ctr", "cpc",
@@ -110,13 +120,6 @@ class ExcelReaderService:
         finally:
             wb.close()
 
-    def list_periods(self, excel_bytes: bytes) -> list[str]:
-        wb = self._open(excel_bytes)
-        try:
-            return self._detect_periods(wb)
-        finally:
-            wb.close()
-
     def list_period_summaries(self, excel_bytes: bytes) -> list[dict]:
         """업로드 모달의 기간 선택 목록용 — summary 시트만 읽고 매체 시트는 열지 않는다.
 
@@ -127,34 +130,22 @@ class ExcelReaderService:
         보인다.
 
         매체 시트를 건너뛰는 것만으로는 9초까지밖에 못 줄인다. read_only 모드의 ws.cell()
-        은 호출마다 시트 XML을 다시 훑어서, 셀 하나하나 집는 _parse_daily_total 방식이
-        기간마다 시트를 수백 번 스캔하기 때문이다. 필요한 범위를 iter_rows 로 한 번만
-        흘려 읽으면 같은 파일이 0.28초에 끝난다(같은 값이 나오는 것은 대조 확인).
+        은 호출마다 시트 XML을 다시 훑어서, 워크시트에서 셀을 하나하나 집으면
+        기간마다 시트를 수백 번 스캔하기 때문이다. 필요한 범위를 _Grid 가 iter_rows 로
+        한 번만 흘려 읽어 두고 _parse_daily_total·_parse_comment 는 그 격자에서 값을
+        꺼내므로 같은 파일이 0.28초에 끝난다(같은 값이 나오는 것은 대조 확인).
         """
         wb = self._open(excel_bytes)
         try:
             summaries = []
             for period in self._detect_periods(wb):
-                ws = wb[f"summary_{period}"]
-                comment, days = "", 0
                 # 코멘트(B32)와 일별 행(B70:D101)을 한 번의 스캔으로 함께 집는다.
-                # 일수 세는 조건은 _parse_daily_total 과 같아야 한다 — 날짜가 있고,
-                # 노출·클릭이 둘 다 0인 행은 빈 행으로 보고 세지 않는다.
-                #
-                # read_only 모드의 iter_rows 는 빈 행을 채워 주지 않으므로(70행을 요청해도
-                # 값이 있는 행만 온다) 순번으로 행 번호를 세면 어긋난다. 또 값이 없는 칸은
-                # 행 번호가 없는 EmptyCell 이라 .row 를 그냥 읽으면 터진다. B열이 빈 행은
-                # 코멘트도 일별 행도 아니므로 그대로 건너뛴다.
-                for row in ws.iter_rows(min_row=32, max_row=101, min_col=2, max_col=4):
-                    r = getattr(row[0], "row", None)
-                    if r is None:
-                        continue
-                    if r == 32:
-                        comment = str(row[0].value) if row[0].value else ""
-                    elif r >= 70 and row[0].value is not None and len(row) >= 3:
-                        if _safe(row[1].value) != 0 or _safe(row[2].value) != 0:
-                            days += 1
-                summaries.append({"period": period, "days": days, "comment": comment})
+                grid = _Grid(wb[f"summary_{period}"], min_row=32, max_row=101, max_col=4)
+                summaries.append({
+                    "period": period,
+                    "days": len(self._parse_daily_total(grid)),
+                    "comment": self._parse_comment(grid),
+                })
             return summaries
         finally:
             wb.close()
@@ -323,20 +314,14 @@ class ExcelReaderService:
         for media_label, sheet in report["media"].items():
             headers = sheet["headers"]
 
-            def _find(predicate, default):
-                return next((i for i, h in enumerate(headers) if predicate(h)), default)
-
             col_imp = 1
             col_clk = 2
-            col_cost = _find(lambda h: "광고비" in h and "vat" in h.lower(), 5)
-            col_conv = _find(lambda h: h.startswith("총전환수") and "제외" not in h, 6)
-            col_rev = _find(lambda h: "구매매출" in h, 16)
-            col_signup = _find(lambda h: "회원가입" in h, None)
-            col_purchase = _find(lambda h: "구매완료" in h and "매출" not in h, None)
-            col_apply = _find(lambda h: "신청" in h and "회원" not in h, None)
-
-            def _get(row, col):
-                return _safe(row[col] if col is not None and col < len(row) else None)
+            col_cost = _find_col(headers, lambda h: "광고비" in h and "vat" in h.lower(), 5)
+            col_conv = _find_col(headers, lambda h: h.startswith("총전환수") and "제외" not in h, 6)
+            col_rev = _find_col(headers, lambda h: "구매매출" in h, 16)
+            col_signup = _find_col(headers, lambda h: "회원가입" in h, None)
+            col_purchase = _find_col(headers, lambda h: "구매완료" in h and "매출" not in h, None)
+            col_apply = _find_col(headers, lambda h: "신청" in h and "회원" not in h, None)
 
             for row in sheet["daily"]:
                 date_val = row[0]
@@ -345,22 +330,13 @@ class ExcelReaderService:
                 records.append({
                     "report_date": date_val,
                     "campaign_type": media_label,
-                    "impressions": int(_get(row, col_imp)),
-                    "clicks": int(_get(row, col_clk)),
-                    "cost": _get(row, col_cost),
-                    "conversions": int(_get(row, col_conv)),
-                    "conversion_revenue": _get(row, col_rev),
-                    "signup": _get(row, col_signup),
-                    "purchase": _get(row, col_purchase),
-                    "apply": _get(row, col_apply),
+                    "impressions": int(_row_num(row, col_imp)),
+                    "clicks": int(_row_num(row, col_clk)),
+                    "cost": _row_num(row, col_cost),
+                    "conversions": int(_row_num(row, col_conv)),
+                    "conversion_revenue": _row_num(row, col_rev),
+                    "signup": _row_num(row, col_signup),
+                    "purchase": _row_num(row, col_purchase),
+                    "apply": _row_num(row, col_apply),
                 })
         return pd.DataFrame(records)
-
-    def reports_to_db_dataframe(self, reports: list[dict]):
-        """여러 기간 리포트를 하나의 DB 저장용 DataFrame으로 합친다."""
-        import pandas as pd
-        frames = [self.to_db_dataframe(r) for r in reports]
-        frames = [f for f in frames if not f.empty]
-        if not frames:
-            return pd.DataFrame()
-        return pd.concat(frames, ignore_index=True)

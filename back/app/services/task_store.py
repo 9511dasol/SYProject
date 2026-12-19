@@ -12,6 +12,7 @@ BackgroundTasks가 스레드풀에서 실행하는 워커에서도 그대로 호
 
 import logging
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 from app.core.database import SessionLocal
@@ -25,6 +26,17 @@ logger = logging.getLogger(__name__)
 TASK_TTL_HOURS = 24
 # 업로드 되돌리기 유효 시간 (기존 인메모리 구현의 30분과 동일)
 UNDO_TTL_SECONDS = 1800
+
+
+@contextmanager
+def _session():
+    """짧은 수명의 세션을 열고 끝나면 닫는다. commit 은 쓰는 쪽이 직접 부른다."""
+    # SessionLocal 은 호출 시점에 모듈 전역에서 찾는다 — 테스트가 이 이름을 바꿔 끼운다.
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
 
 
 def _to_dict(task: BackgroundTask) -> dict:
@@ -56,8 +68,7 @@ def create_task(
     company_id: int | None = None,
 ) -> str:
     task_id = task_id or str(uuid.uuid4())
-    db = SessionLocal()
-    try:
+    with _session() as db:
         BackgroundTaskRepository(db).create(
             task_id=task_id,
             kind=kind,
@@ -69,8 +80,6 @@ def create_task(
             company_id=company_id,
         )
         db.commit()
-    finally:
-        db.close()
     return task_id
 
 
@@ -88,14 +97,11 @@ def _company_mismatch(task: BackgroundTask | None, company_id: int | None) -> bo
 def get_task(
     task_id: str, *, kind: str | None = None, company_id: int | None = None
 ) -> dict | None:
-    db = SessionLocal()
-    try:
+    with _session() as db:
         task = BackgroundTaskRepository(db).get(task_id, kind=kind)
         if _company_mismatch(task, company_id):
             return None
         return _to_dict(task) if task else None
-    finally:
-        db.close()
 
 
 def update_task(
@@ -107,8 +113,7 @@ def update_task(
     error: str | None = None,
     result_patch: dict | None = None,
 ) -> None:
-    db = SessionLocal()
-    try:
+    with _session() as db:
         BackgroundTaskRepository(db).update(
             task_id,
             status=status,
@@ -118,23 +123,17 @@ def update_task(
             result_patch=result_patch,
         )
         db.commit()
-    finally:
-        db.close()
 
 
 def is_cancelled(task_id: str) -> bool:
-    db = SessionLocal()
-    try:
+    with _session() as db:
         task = BackgroundTaskRepository(db).get(task_id)
         return bool(task and task.cancelled)
-    finally:
-        db.close()
 
 
 def cancel_task(task_id: str, *, company_id: int | None = None) -> bool:
     """취소 플래그를 세운다. 대상 작업이 없거나 타기업 것이면 False."""
-    db = SessionLocal()
-    try:
+    with _session() as db:
         repo = BackgroundTaskRepository(db)
         task = repo.get(task_id)
         if task is None or _company_mismatch(task, company_id):
@@ -144,38 +143,29 @@ def cancel_task(task_id: str, *, company_id: int | None = None) -> bool:
             task.status = "cancelled"
         db.commit()
         return True
-    finally:
-        db.close()
 
 
 def delete_task(task_id: str, *, company_id: int | None = None) -> None:
-    db = SessionLocal()
-    try:
+    with _session() as db:
         repo = BackgroundTaskRepository(db)
         if company_id is not None and _company_mismatch(repo.get(task_id), company_id):
             return
         repo.delete(task_id)
         db.commit()
-    finally:
-        db.close()
 
 
 # ── 결과 바이너리 (Storage 미설정 로컬 환경 폴백) ──────────────────────────────
 
 
 def set_result_blob(task_id: str, content: bytes) -> None:
-    db = SessionLocal()
-    try:
+    with _session() as db:
         BackgroundTaskRepository(db).update(task_id, result_blob=content)
         db.commit()
-    finally:
-        db.close()
 
 
 def pop_result_blob(task_id: str, *, company_id: int | None = None) -> bytes | None:
     """결과 바이너리를 꺼내고 즉시 비운다 (1회용 다운로드)."""
-    db = SessionLocal()
-    try:
+    with _session() as db:
         repo = BackgroundTaskRepository(db)
         task = repo.get(task_id)
         if task is None or task.result_blob is None or _company_mismatch(task, company_id):
@@ -184,8 +174,6 @@ def pop_result_blob(task_id: str, *, company_id: int | None = None) -> bytes | N
         task.result_blob = None
         db.commit()
         return content
-    finally:
-        db.close()
 
 
 # ── 만료 정리 ─────────────────────────────────────────────────────────────────
@@ -194,15 +182,13 @@ def pop_result_blob(task_id: str, *, company_id: int | None = None) -> bytes | N
 def purge_expired() -> tuple[int, int]:
     """만료된 작업/되돌리기 스냅샷을 삭제하고 (작업 수, 스냅샷 수)를 반환한다."""
     now = datetime.now(timezone.utc)
-    db = SessionLocal()
-    try:
-        tasks = BackgroundTaskRepository(db).purge_older_than(now - timedelta(hours=TASK_TTL_HOURS))
-        undos = UndoSnapshotRepository(db).purge_older_than(now - timedelta(seconds=UNDO_TTL_SECONDS))
-        db.commit()
-        return tasks, undos
-    except Exception:
-        db.rollback()
-        logger.exception("만료된 백그라운드 작업 정리 실패")
-        return 0, 0
-    finally:
-        db.close()
+    with _session() as db:
+        try:
+            tasks = BackgroundTaskRepository(db).purge_older_than(now - timedelta(hours=TASK_TTL_HOURS))
+            undos = UndoSnapshotRepository(db).purge_older_than(now - timedelta(seconds=UNDO_TTL_SECONDS))
+            db.commit()
+            return tasks, undos
+        except Exception:
+            db.rollback()
+            logger.exception("만료된 백그라운드 작업 정리 실패")
+            return 0, 0

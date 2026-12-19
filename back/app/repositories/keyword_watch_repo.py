@@ -5,7 +5,14 @@ from sqlalchemy.orm import Session
 
 from app.models.keyword_watch_model import KeywordRankSnapshot, KeywordWatch
 from app.models.rank_alert_log_model import RankAlertLog
-from app.services.rank.report_parser import normalize_keyword
+from app.services.rank.base import normalize_keyword
+
+# 이력의 "최신 먼저" 정렬 — 같은 날짜면 나중 수집분이 앞선다. 모든 조회가 같은 규칙이어야 한다.
+_NEWEST_FIRST = (
+    KeywordRankSnapshot.stat_date.desc(),
+    KeywordRankSnapshot.collected_at.desc(),
+    KeywordRankSnapshot.id.desc(),
+)
 
 
 class KeywordWatchRepository:
@@ -113,25 +120,12 @@ class KeywordWatchRepository:
 
     # ── 순위 이력 ──────────────────────────────────────────────────────────────
 
-    def get_snapshot(
-        self, watch_id: int, stat_date: date, source: str
-    ) -> KeywordRankSnapshot | None:
-        return (
-            self.db.query(KeywordRankSnapshot)
-            .filter(
-                KeywordRankSnapshot.watch_id == watch_id,
-                KeywordRankSnapshot.stat_date == stat_date,
-                KeywordRankSnapshot.source == source,
-            )
-            .one_or_none()
-        )
-
     def get_snapshots_bulk(
         self, watch_ids: list[int], stat_date: date, source: str
     ) -> dict[int, KeywordRankSnapshot]:
         """같은 날짜·출처의 스냅샷을 감시 여러 건에 대해 한 쿼리로.
 
-        적재 핫패스용 — 감시마다 get_snapshot 을 부르면 보고서 업로드 한 번에
+        적재 핫패스용 — 감시마다 한 건씩 조회하면 보고서 업로드 한 번에
         감시 수만큼 왕복이 생긴다. (watch_id, stat_date, source) 는 유니크라
         감시당 최대 1건이다.
         """
@@ -189,18 +183,7 @@ class KeywordWatchRepository:
         모두 있으면 행이 둘이라, 행 수로 자르면 "90일" 보기가 45일만 보이고 같은 날이 점 둘로
         그려진다.
         """
-        rows = (
-            self.db.query(KeywordRankSnapshot)
-            .filter(KeywordRankSnapshot.watch_id == watch_id)
-            .order_by(
-                KeywordRankSnapshot.stat_date.desc(),
-                KeywordRankSnapshot.collected_at.desc(),
-                KeywordRankSnapshot.id.desc(),
-            )
-            .limit(limit * 2)  # 날짜당 출처가 2개여도 limit일치를 확보
-            .all()
-        )
-        return list(reversed(self._dedupe_dates_desc(rows, limit)))
+        return list(reversed(self.recent_desc(watch_id, limit)))
 
     @staticmethod
     def _dedupe_dates_desc(
@@ -223,11 +206,7 @@ class KeywordWatchRepository:
         rows = (
             self.db.query(KeywordRankSnapshot)
             .filter(KeywordRankSnapshot.watch_id == watch_id)
-            .order_by(
-                KeywordRankSnapshot.stat_date.desc(),
-                KeywordRankSnapshot.collected_at.desc(),
-                KeywordRankSnapshot.id.desc(),
-            )
+            .order_by(*_NEWEST_FIRST)
             .limit(limit * 2)  # 날짜당 출처가 2개여도 limit일치를 확보
             .all()
         )
@@ -249,11 +228,7 @@ class KeywordWatchRepository:
             func.row_number()
             .over(
                 partition_by=KeywordRankSnapshot.watch_id,
-                order_by=(
-                    KeywordRankSnapshot.stat_date.desc(),
-                    KeywordRankSnapshot.collected_at.desc(),
-                    KeywordRankSnapshot.id.desc(),
-                ),
+                order_by=_NEWEST_FIRST,
             )
             .label("rn")
         )
@@ -266,12 +241,7 @@ class KeywordWatchRepository:
             self.db.query(KeywordRankSnapshot)
             .join(ranked, KeywordRankSnapshot.id == ranked.c.snap_id)
             .filter(ranked.c.rn <= limit * 2)
-            .order_by(
-                KeywordRankSnapshot.watch_id.asc(),
-                KeywordRankSnapshot.stat_date.desc(),
-                KeywordRankSnapshot.collected_at.desc(),
-                KeywordRankSnapshot.id.desc(),
-            )
+            .order_by(KeywordRankSnapshot.watch_id.asc(), *_NEWEST_FIRST)
             .all()
         )
         grouped: dict[int, list[KeywordRankSnapshot]] = {}

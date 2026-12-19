@@ -34,8 +34,7 @@ def require_feature_flag(key: str):
     """지정된 기능 플래그가 꺼져 있으면 503을 응답하는 의존성을 생성한다."""
 
     def _dependency(db: Session = Depends(get_db)) -> None:
-        setting = SystemSettingRepository(db).get(key)
-        if setting is not None and setting.value != "true":
+        if not is_feature_enabled(db, key):
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="현재 점검 중인 기능입니다.",

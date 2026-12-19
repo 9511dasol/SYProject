@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import io
 import re
-from dataclasses import asdict, dataclass
+from collections.abc import Iterator
 from datetime import date
 
 import pandas as pd
@@ -51,21 +51,6 @@ def _row_status(curr_conv: float, prev_conv: float, diff_conv: float) -> str:
     return "same"
 
 
-@dataclass
-class SheetSummary:
-    total_curr_conv: float
-    total_curr_amount: float
-    total_prev_conv: float
-    total_prev_amount: float
-    diff_conv: float
-    diff_amount: float
-    count_up: int
-    count_down: int
-    count_new: int
-    count_gone: int
-    count_same: int
-
-
 def _normalize_label(v) -> str:
     """헤더 라벨 비교용: 공백류만 제거(내부 공백 포함). 오탈자·다른 단어까지는 흡수하지 않음."""
     return re.sub(r"\s+", "", _safe_str(v))
@@ -84,12 +69,19 @@ def _header_offset(df: pd.DataFrame) -> int | None:
     return None
 
 
-def _parse_merged_sheet(df: pd.DataFrame, offset: int) -> dict | None:
-    """이번/저번 기간이 이미 한 시트에 나란히 담긴 포맷(비교 컬럼 10개) 파싱"""
+def _sheet_period(df: pd.DataFrame, offset: int) -> str | None:
+    """시트 제목(첫 행)에서 기간 문자열을 뽑는다. 제목이 비어 있으면 None."""
     raw_title = _safe_str(df.iloc[0, offset])
-    period = _extract_period(raw_title) if raw_title else None
+    return _extract_period(raw_title) if raw_title else None
 
-    rows: list[dict] = []
+
+def _iter_keyword_rows(
+    df: pd.DataFrame, offset: int
+) -> Iterator[tuple[tuple[str, str, str, str], pd.Series]]:
+    """데이터 행(3행부터)을 ((캠페인유형, 기기, 키워드, 전환유형), 행) 으로 돌려준다.
+
+    키워드와 캠페인유형이 둘 다 빈 행은 건너뛴다.
+    """
     for _, row in df.iloc[2:].iterrows():
         campaign_type = _safe_str(row.iloc[offset])
         device = _safe_str(row.iloc[offset + 1])
@@ -98,51 +90,57 @@ def _parse_merged_sheet(df: pd.DataFrame, offset: int) -> dict | None:
 
         if not keyword and not campaign_type:
             continue
+        yield (campaign_type, device, keyword, conv_type), row
 
-        curr_conv = _safe_float(row.iloc[offset + 4])
-        curr_amount = _safe_float(row.iloc[offset + 5])
-        prev_conv = _safe_float(row.iloc[offset + 6])
-        prev_amount = _safe_float(row.iloc[offset + 7])
-        diff_conv = _safe_float(row.iloc[offset + 8])
-        diff_amount = _safe_float(row.iloc[offset + 9])
 
-        rows.append({
-            "campaign_type": campaign_type,
-            "device": device,
-            "keyword": keyword,
-            "conv_type": conv_type,
-            "curr_conv": curr_conv,
-            "curr_amount": curr_amount,
-            "prev_conv": prev_conv,
-            "prev_amount": prev_amount,
-            "diff_conv": diff_conv,
-            "diff_amount": diff_amount,
-            "status": _row_status(curr_conv, prev_conv, diff_conv),
-        })
+def _compare_row(
+    key: tuple[str, str, str, str],
+    curr_conv: float,
+    curr_amount: float,
+    prev_conv: float,
+    prev_amount: float,
+    diff_conv: float,
+    diff_amount: float,
+) -> dict:
+    """비교 표의 한 행 — 두 포맷이 같은 모양으로 만든다."""
+    campaign_type, device, keyword, conv_type = key
+    return {
+        "campaign_type": campaign_type,
+        "device": device,
+        "keyword": keyword,
+        "conv_type": conv_type,
+        "curr_conv": curr_conv,
+        "curr_amount": curr_amount,
+        "prev_conv": prev_conv,
+        "prev_amount": prev_amount,
+        "diff_conv": diff_conv,
+        "diff_amount": diff_amount,
+        "status": _row_status(curr_conv, prev_conv, diff_conv),
+    }
 
+
+def _parse_merged_sheet(df: pd.DataFrame, offset: int) -> dict | None:
+    """이번/저번 기간이 이미 한 시트에 나란히 담긴 포맷(비교 컬럼 10개) 파싱"""
+    # 증감 값은 계산하지 않고 파일에 적힌 값을 그대로 쓴다.
+    # 4~9번째 열 = 이번 전환·금액, 저번 전환·금액, 증감 전환·금액 (_compare_row 인자 순서와 같다)
+    rows = [
+        _compare_row(key, *(_safe_float(row.iloc[offset + i]) for i in range(4, 10)))
+        for key, row in _iter_keyword_rows(df, offset)
+    ]
     if not rows:
         return None
-    return {"period": period, "rows": rows}
+    return {"period": _sheet_period(df, offset), "rows": rows}
 
 
 def _parse_raw_period_sheet(df: pd.DataFrame, offset: int) -> dict | None:
     """한 시트 = 한 기간의 원시 데이터만 담긴 포맷(전환수/전환매출액 컬럼만 6개) 파싱"""
-    raw_title = _safe_str(df.iloc[0, offset])
-    period = _extract_period(raw_title) if raw_title else None
+    period = _sheet_period(df, offset)
 
     entries: dict[tuple[str, str, str, str], dict[str, float]] = {}
-    for _, row in df.iloc[2:].iterrows():
-        campaign_type = _safe_str(row.iloc[offset])
-        device = _safe_str(row.iloc[offset + 1])
-        keyword = _safe_str(row.iloc[offset + 2])
-        conv_type = _safe_str(row.iloc[offset + 3])
-
-        if not keyword and not campaign_type:
-            continue
-
+    for key, row in _iter_keyword_rows(df, offset):
         conv = _safe_float(row.iloc[offset + 4])
         amount = _safe_float(row.iloc[offset + 5])
-        entries[(campaign_type, device, keyword, conv_type)] = {"conv": conv, "amount": amount}
+        entries[key] = {"conv": conv, "amount": amount}
 
     if not entries:
         return None
@@ -160,49 +158,65 @@ def _compare_periods(curr: dict, prev: dict | None) -> dict:
 
     rows: list[dict] = []
     for key in sorted(set(curr_entries) | set(prev_entries)):
-        campaign_type, device, keyword, conv_type = key
         c = curr_entries.get(key, {"conv": 0.0, "amount": 0.0})
         p = prev_entries.get(key, {"conv": 0.0, "amount": 0.0})
-        diff_conv = c["conv"] - p["conv"]
-        diff_amount = c["amount"] - p["amount"]
-
-        rows.append({
-            "campaign_type": campaign_type,
-            "device": device,
-            "keyword": keyword,
-            "conv_type": conv_type,
-            "curr_conv": c["conv"],
-            "curr_amount": c["amount"],
-            "prev_conv": p["conv"],
-            "prev_amount": p["amount"],
-            "diff_conv": diff_conv,
-            "diff_amount": diff_amount,
-            "status": _row_status(c["conv"], p["conv"], diff_conv),
-        })
-
-    period = curr["period"] or curr["name"]
-    if prev and prev["period"]:
-        period = f"{prev['period']} → {period}"
+        rows.append(_compare_row(
+            key,
+            c["conv"], c["amount"],
+            p["conv"], p["amount"],
+            c["conv"] - p["conv"], c["amount"] - p["amount"],
+        ))
 
     name = curr["period"] or curr["name"]
+    period = f"{prev['period']} → {name}" if prev and prev["period"] else name
     return _build_sheet_result(name, period, rows)
+
+
+def _compare_dated_periods(raw_periods: list[dict]) -> tuple[list[dict], list[dict]]:
+    """단일 기간 시트들을 날짜순으로 세워 인접한 기간끼리 비교한다.
+
+    반환값: (비교 시트 목록, 날짜를 못 읽어 제외한 시트의 skipped 항목)
+    """
+    # 제목에서 기간(날짜)을 못 읽은 시트는 순서를 확신할 수 없으므로
+    # 비교에 억지로 끼워넣지 않고 제외한다 (증감 부호가 뒤집히는 조용한 오류 방지)
+    skipped = [
+        {
+            "name": p["name"],
+            "reason": "제목에서 기간(날짜)을 인식할 수 없어 다른 기간과의 비교에서 제외되었습니다.",
+        }
+        for p in raw_periods
+        if p["end_date"] is None
+    ]
+    dated_periods = sorted(
+        (p for p in raw_periods if p["end_date"] is not None),
+        key=lambda p: p["end_date"],
+    )
+    if len(dated_periods) == 1:
+        return [_compare_periods(dated_periods[0], None)], skipped
+    # 기간이 3개 이상이면 인접한 기간끼리 순서대로 비교 시트를 만든다
+    results = [
+        _compare_periods(curr_period, prev_period)
+        for prev_period, curr_period in zip(dated_periods, dated_periods[1:])
+    ]
+    return results, skipped
 
 
 def _build_sheet_result(name: str, period: str | None, rows: list[dict]) -> dict:
     statuses = [r["status"] for r in rows]
-    summary = asdict(SheetSummary(
-        total_curr_conv=sum(r["curr_conv"] for r in rows),
-        total_curr_amount=sum(r["curr_amount"] for r in rows),
-        total_prev_conv=sum(r["prev_conv"] for r in rows),
-        total_prev_amount=sum(r["prev_amount"] for r in rows),
-        diff_conv=sum(r["diff_conv"] for r in rows),
-        diff_amount=sum(r["diff_amount"] for r in rows),
-        count_up=statuses.count("up"),
-        count_down=statuses.count("down"),
-        count_new=statuses.count("new"),
-        count_gone=statuses.count("gone"),
-        count_same=statuses.count("same"),
-    ))
+    # 키 이름·순서는 schemas/keyword_compare_schema.SheetSummary 와 같다.
+    summary = {
+        "total_curr_conv": sum(r["curr_conv"] for r in rows),
+        "total_curr_amount": sum(r["curr_amount"] for r in rows),
+        "total_prev_conv": sum(r["prev_conv"] for r in rows),
+        "total_prev_amount": sum(r["prev_amount"] for r in rows),
+        "diff_conv": sum(r["diff_conv"] for r in rows),
+        "diff_amount": sum(r["diff_amount"] for r in rows),
+        "count_up": statuses.count("up"),
+        "count_down": statuses.count("down"),
+        "count_new": statuses.count("new"),
+        "count_gone": statuses.count("gone"),
+        "count_same": statuses.count("same"),
+    }
 
     return {
         "name": name,
@@ -213,6 +227,9 @@ def _build_sheet_result(name: str, period: str | None, rows: list[dict]) -> dict
         "devices": sorted({r["device"] for r in rows if r["device"]}),
         "conv_types": sorted({r["conv_type"] for r in rows if r["conv_type"]}),
     }
+
+
+_NO_ROWS = "파싱 가능한 데이터 행이 없습니다."
 
 
 class KeywordCompareService:
@@ -242,37 +259,22 @@ class KeywordCompareService:
                 if merged:
                     results.append(_build_sheet_result(sheet_name, merged["period"], merged["rows"]))
                 else:
-                    skipped.append({"name": sheet_name, "reason": "파싱 가능한 데이터 행이 없습니다."})
+                    skipped.append({"name": sheet_name, "reason": _NO_ROWS})
             elif available_cols >= 6:
                 # 한 시트 = 한 기간만 담긴 원시 데이터 포맷 → 뒤에서 기간끼리 매칭 비교
                 raw = _parse_raw_period_sheet(df, offset)
                 if raw:
                     raw_periods.append({"name": sheet_name, **raw})
                 else:
-                    skipped.append({"name": sheet_name, "reason": "파싱 가능한 데이터 행이 없습니다."})
+                    skipped.append({"name": sheet_name, "reason": _NO_ROWS})
             else:
                 skipped.append({
                     "name": sheet_name,
                     "reason": f"헤더는 인식했지만 컬럼 수가 부족합니다 ({available_cols}개, 최소 6개 필요).",
                 })
 
-        # 제목에서 기간(날짜)을 못 읽은 시트는 순서를 확신할 수 없으므로
-        # 비교에 억지로 끼워넣지 않고 제외한다 (증감 부호가 뒤집히는 조용한 오류 방지)
-        dated_periods = [p for p in raw_periods if p["end_date"] is not None]
-        for p in raw_periods:
-            if p["end_date"] is None:
-                skipped.append({
-                    "name": p["name"],
-                    "reason": "제목에서 기간(날짜)을 인식할 수 없어 다른 기간과의 비교에서 제외되었습니다.",
-                })
-
-        if dated_periods:
-            dated_periods.sort(key=lambda p: p["end_date"])
-            if len(dated_periods) == 1:
-                results.append(_compare_periods(dated_periods[0], None))
-            else:
-                # 기간이 3개 이상이면 인접한 기간끼리 순서대로 비교 시트를 만든다
-                for prev_period, curr_period in zip(dated_periods, dated_periods[1:]):
-                    results.append(_compare_periods(curr_period, prev_period))
+        compared, undated = _compare_dated_periods(raw_periods)
+        results.extend(compared)
+        skipped.extend(undated)
 
         return {"sheets": results, "skipped": skipped}

@@ -35,10 +35,8 @@ excel_reader_service·reset_report_template 세 곳에 상수로 박혀 있다(�
 (`marketing_period_meta.media_budgets`)에 DA 가 없으므로 5종만 채운다.
 """
 
-import calendar
 import io
 import math
-import re
 from datetime import date, datetime
 from pathlib import Path
 
@@ -46,6 +44,7 @@ import openpyxl
 import pandas as pd
 
 from app.core.clock import local_today
+from app.core.periods import days_in_month, parse_period_label, previous_month
 
 TEMPLATE_PATH = Path(__file__).resolve().parent.parent / "assets" / "report_template.xlsx"
 
@@ -70,8 +69,6 @@ SUMMARY_PREFIX = "summary"
 DATA_ROW = 23   # row 23 = 해당 월 1일 (고정 오프셋)
 YOY_ROW = 8     # 전년동월
 PREV_ROW = 9    # 전월
-
-_PERIOD_RE = re.compile(r"(\d{2,4})\s*년\s*(\d{1,2})\s*월")
 
 
 # (kpi_field, col_number) — RAW 값 컬럼만 포함, 수식 컬럼 제외
@@ -151,14 +148,10 @@ _SHEET_COLS: dict[str, list[tuple[str, int]]] = {
 # field 의 "+" 는 합산을 뜻한다 — 총전환수를 당월 수식과 같은 정의로 맞추기 위함이다.
 # (카카오 = 회원가입+구매완료, 구글 = 회원가입+구매완료+설명회신청, 파워 = DB 총전환수)
 _AGGREGATE_COLS: dict[str, list[tuple[str, int]]] = {
-    "네이버SA": [
-        ("impressions", 3), ("clicks", 4), ("cost", 7),
-        ("signup", 14), ("purchase", 16), ("revenue", 18), ("apply", 21),
-    ],
-    "네이버BS": [
-        ("impressions", 3), ("clicks", 4), ("cost", 7),
-        ("signup", 14), ("purchase", 16), ("revenue", 18), ("apply", 21),
-    ],
+    "네이버SA": _NAVER_SA_COLS,
+    # 네이버BS 는 일별 표(_NAVER_BS_COLS, cost=24열)와 달리 집계 행에서는 광고비가
+    # 7열이다 — 여기를 _NAVER_BS_COLS 로 바꾸면 안 된다.
+    "네이버BS": _NAVER_SA_COLS,
     "카카오SA": [
         ("impressions", 3), ("clicks", 4), ("cost", 7), ("signup+purchase", 8),
         ("signup", 11), ("purchase", 13), ("revenue", 15),
@@ -172,18 +165,9 @@ _AGGREGATE_COLS: dict[str, list[tuple[str, int]]] = {
         ("signup", 12), ("purchase", 14), ("revenue", 16),
     ],
     # DA 3종 — 네이버SA 레이아웃. 총전환수(8열)는 템플릿 수식이 계산한다.
-    "구글DA": [
-        ("impressions", 3), ("clicks", 4), ("cost", 7),
-        ("signup", 14), ("purchase", 16), ("revenue", 18), ("apply", 21),
-    ],
-    "카카오DA": [
-        ("impressions", 3), ("clicks", 4), ("cost", 7),
-        ("signup", 14), ("purchase", 16), ("revenue", 18), ("apply", 21),
-    ],
-    "기타DA": [
-        ("impressions", 3), ("clicks", 4), ("cost", 7),
-        ("signup", 14), ("purchase", 16), ("revenue", 18), ("apply", 21),
-    ],
+    "구글DA": _NAVER_SA_COLS,
+    "카카오DA": _NAVER_SA_COLS,
+    "기타DA": _NAVER_SA_COLS,
 }
 
 
@@ -220,11 +204,10 @@ def resolve_period(period: str, year: int | None, month: int | None) -> tuple[in
     """기간 라벨("26년 7월")에서 연·월을 얻는다. 명시된 값이 있으면 그쪽이 우선."""
     if year and month:
         return year, month
-    m = _PERIOD_RE.search(period)
-    if not m:
+    parsed = parse_period_label(period)
+    if parsed is None:
         raise ValueError(f"기간에서 연월을 읽을 수 없습니다: {period!r}")
-    y, mo = int(m.group(1)), int(m.group(2))
-    return (2000 + y if y < 100 else y), mo
+    return parsed
 
 
 def _next_month_first(year: int, month: int) -> date:
@@ -250,26 +233,8 @@ def _aggregate_value(totals: dict | None, field: str) -> float:
 
 
 def _fill_aggregate_row(ws, media_label: str, row: int, totals: dict | None) -> None:
-    for field, col in _AGGREGATE_COLS.get(media_label, []):
+    for field, col in _AGGREGATE_COLS[media_label]:
         ws.cell(row, col).value = _aggregate_value(totals, field)
-
-
-def _fill_summary_dates(ws_sum, year: int, month: int) -> None:
-    """summary 시트의 날짜 셀을 요청한 기간에 맞춰 다시 쓴다.
-
-    ■ SA TOTAL 구간은 전년동월 / 전월 / 당월 3행이고, 아래 일별 구간은 그 달의 날짜다.
-    전월(8행)은 _prev_month_cells 쪽에서 이미 채우므로 여기서는 나머지를 맡는다.
-    """
-    ws_sum.cell(SUMMARY_YOY_DATE_ROW, 2).value = datetime(year - 1, month, 1)
-    ws_sum.cell(SUMMARY_CURR_DATE_ROW, 2).value = datetime(year, month, 1)
-
-    days = calendar.monthrange(year, month)[1]
-    for offset in range(SUMMARY_DAILY_SLOTS):
-        # 30일 이하인 달은 남는 칸을 비운다 — 안 비우면 다음 달 1일이 그대로 남는다.
-        # (매체 시트의 마지막 날짜 칸이 이 셀을 참조하므로 거기까지 함께 정리된다)
-        ws_sum.cell(SUMMARY_DAILY_ROW + offset, 2).value = (
-            datetime(year, month, offset + 1) if offset < days else None
-        )
 
 
 def _to_date(raw_date) -> date:
@@ -429,7 +394,7 @@ class ExcelService:
 
             df = media_kpis.get(media_label)
             if df is not None:
-                self._fill_sheet(ws, df, _SHEET_COLS.get(media_label, _NAVER_SA_COLS))
+                self._fill_sheet(ws, df, _SHEET_COLS[media_label])
                 filled += 1
 
             # 전년동월·전월은 데이터가 없는 매체도 0으로 채운다
@@ -454,18 +419,29 @@ class ExcelService:
         media_budgets: dict[str, float] | None,
         comment: str | None,
     ) -> None:
+        """summary 시트의 날짜·전월 행·매체별 예산·코멘트를 요청한 기간에 맞춰 쓴다."""
         end = _next_month_first(year, month)
         base = _base_date(year, month)
         ws_sum[SUMMARY_END_DATE_CELL] = datetime(end.year, end.month, end.day)
         ws_sum[SUMMARY_BASE_DATE_CELL] = datetime(base.year, base.month, base.day)
-        ws_sum[SUMMARY_MONTH_DAYS_CELL] = calendar.monthrange(year, month)[1]
-
-        # 전년동월·당월·일별 날짜 — 요청한 기간의 날짜로 채운다
-        _fill_summary_dates(ws_sum, year, month)
+        days = days_in_month(year, month)
+        ws_sum[SUMMARY_MONTH_DAYS_CELL] = days
 
         # 값 대입은 .value 로 한다 — ws.cell(r, c, None) 은 openpyxl이 무시해서
         # 빈칸 처리가 안 된다.
-        prev_year, prev_month = (year - 1, 12) if month == 1 else (year, month - 1)
+        #
+        # ■ SA TOTAL 구간은 전년동월 / 전월 / 당월 3행이고, 아래 일별 구간은 그 달의 날짜다.
+        ws_sum.cell(SUMMARY_YOY_DATE_ROW, 2).value = datetime(year - 1, month, 1)
+        ws_sum.cell(SUMMARY_CURR_DATE_ROW, 2).value = datetime(year, month, 1)
+        for offset in range(SUMMARY_DAILY_SLOTS):
+            # 30일 이하인 달은 남는 칸을 비운다 — 안 비우면 다음 달 1일이 그대로 남는다.
+            # (매체 시트의 마지막 날짜 칸이 이 셀을 참조하므로 거기까지 함께 정리된다)
+            ws_sum.cell(SUMMARY_DAILY_ROW + offset, 2).value = (
+                datetime(year, month, offset + 1) if offset < days else None
+            )
+
+        # 전월 행 — 날짜와 DB 전월 합계(없으면 빈칸)
+        prev_year, prev_month = previous_month(year, month)
         ws_sum.cell(PREV_MONTH_ROW, 2).value = datetime(prev_year, prev_month, 1)
         cells = _prev_month_cells(prev_totals) if prev_totals else {}
         for col in range(3, 23):

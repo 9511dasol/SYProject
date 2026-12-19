@@ -18,9 +18,8 @@ from sqlalchemy.orm import Session
 
 from app.models.keyword_watch_model import KeywordRankSnapshot, KeywordWatch
 from app.repositories.keyword_watch_repo import KeywordWatchRepository
-from app.services.insight.baseline import auto_tolerance
-from app.services.rank.base import RankObservation
-from app.services.rank.report_parser import normalize_keyword
+from app.services.insight.tolerance import auto_tolerance
+from app.services.rank.base import RankObservation, normalize_keyword
 
 # 연속 이탈 재계산 때 보는 최근 이력 수. breaches_required 상한(10)보다 넉넉하면 된다.
 _STREAK_WINDOW = 30

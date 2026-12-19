@@ -105,7 +105,7 @@ def test_monthly_report_month_is_computed_in_local_time(monkeypatch):
     monkeypatch.setattr(main.settings, "REPORT_AUTO_RECIPIENTS", "ops@syproject.kr")
     monkeypatch.setattr(main, "build_orchestrator", lambda db: _Orchestrator())
     monkeypatch.setattr(main, "SessionLocal", lambda: type("S", (), {"close": lambda self: None})())
-    monkeypatch.setattr(main, "_local_today", lambda: date(2026, 1, 1))
+    monkeypatch.setattr(main, "local_today", lambda: date(2026, 1, 1))
 
     main._auto_send_report()
 
@@ -146,10 +146,10 @@ def test_excel_base_date_and_report_month_use_korean_today(monkeypatch):
     """12월 1일 08시(한국)에 11월 리포트를 뽑으면 끝난 달 — 기준일은 12-01 이다."""
     from datetime import date, datetime, timezone
 
-    import app.main as main
+    from app.core.clock import local_today
     from app.services.excel_service import _base_date
 
     _freeze_utc(monkeypatch, datetime(2026, 11, 30, 23, 0, tzinfo=timezone.utc))
-    assert main._local_today() == date(2026, 12, 1)
+    assert local_today() == date(2026, 12, 1)
     assert _base_date(2026, 11) == date(2026, 12, 1)
     assert _base_date(2026, 12) == date(2026, 12, 1)  # 진행 중인 달은 오늘

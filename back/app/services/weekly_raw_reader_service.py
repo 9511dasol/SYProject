@@ -36,6 +36,8 @@ import logging
 import math
 import re
 
+from app.core.periods import days_in_month, parse_period_label, period_label
+
 logger = logging.getLogger(__name__)
 
 SHEET_RAW = "RAW"
@@ -165,25 +167,8 @@ def label_for(ad_type: str, platform: str) -> str:
     return f"기타{ad_type}" if ad_type else "기타"
 
 
-def period_label(year: int, month: int) -> str:
-    """(2026, 11) → '26년 11월' — 기존 업로드 모달·라우터와 같은 표기."""
-    return f"{year % 100}년 {month}월"
-
-
-def parse_period_label(label: str) -> tuple[int, int] | None:
-    """'26년 11월' → (2026, 11)."""
-    m = re.search(r"(\d{2,4})\s*년\s*(\d{1,2})\s*월", str(label))
-    if not m:
-        return None
-    year = int(m.group(1))
-    return (year + 2000 if year < 100 else year, int(m.group(2)))
-
-
 class WeeklyRawReaderService:
     """`RAW` 시트 하나에 전 기간이 들어 있는 주간 리포트 양식 리더."""
-
-    name = "weekly_raw"
-    label = "주간 리포트 (RAW 탭)"
 
     # ── 양식 판별 ──────────────────────────────────────────────────────────────
 
@@ -212,16 +197,15 @@ class WeeklyRawReaderService:
         """
         frame = self._aggregate(content)
         comments = self._review_comment(content)
-        latest = max(frame["report_date"]) if len(frame) else None
+        latest = _latest_period(frame)
 
         out: list[dict] = []
         for (year, month), days in self._days_per_period(frame).items():
             # review 시트의 코멘트는 '이번 주' 평이라 가장 최근 달에만 붙인다.
-            is_latest = latest is not None and (year, month) == (latest.year, latest.month)
             out.append({
                 "period": period_label(year, month),
                 "days": days,
-                "comment": comments if is_latest else "",
+                "comment": comments if (year, month) == latest else "",
             })
         return out
 
@@ -230,15 +214,12 @@ class WeeklyRawReaderService:
         frame = self._aggregate(content)
         wanted = self._resolve_periods(frame, periods)
         comment = self._review_comment(content)
-        latest = max(frame["report_date"]) if len(frame) else None
+        latest = _latest_period(frame)
 
-        reports = []
-        for year, month in wanted:
-            is_latest = latest is not None and (year, month) == (latest.year, latest.month)
-            reports.append(
-                self._build_report(frame, year, month, comment if is_latest else "")
-            )
-        return reports
+        return [
+            self._build_report(frame, year, month, comment if (year, month) == latest else "")
+            for year, month in wanted
+        ]
 
     def to_db_dataframe(self, report: dict):
         """리포트 dict → DB 저장용 DataFrame.
@@ -267,12 +248,6 @@ class WeeklyRawReaderService:
                 })
         return pd.DataFrame(records)
 
-    def reports_to_db_dataframe(self, reports: list[dict]):
-        import pandas as pd
-
-        frames = [f for f in (self.to_db_dataframe(r) for r in reports) if not f.empty]
-        return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
-
     # ── 내부 ──────────────────────────────────────────────────────────────────
 
     @staticmethod
@@ -296,14 +271,7 @@ class WeeklyRawReaderService:
         """
         import pandas as pd
 
-        wb = self._open(content)
-        if SHEET_RAW not in wb.sheet_names:
-            raise ValueError(f"'{SHEET_RAW}' 시트를 찾을 수 없습니다.")
-
-        rows = wb.get_sheet_by_name(SHEET_RAW).to_python(skip_empty_area=False)
-        if len(rows) < 2:
-            raise ValueError(f"'{SHEET_RAW}' 시트에 데이터가 없습니다.")
-
+        rows = self._raw_rows(content)
         index = {_norm_header(v): i for i, v in enumerate(rows[0])}
         missing = [name for name in RAW_COLUMNS.values() if name not in index]
         if missing:
@@ -350,6 +318,17 @@ class WeeklyRawReaderService:
         if frame.empty:
             raise ValueError(f"'{SHEET_RAW}' 시트에 실적이 있는 행이 없습니다.")
         return frame.sort_values(["report_date", "campaign_type"]).reset_index(drop=True)
+
+    def _raw_rows(self, content: bytes) -> list[list]:
+        """RAW 시트의 모든 행(첫 행이 헤더). 시트가 없거나 비어 있으면 ValueError."""
+        wb = self._open(content)
+        if SHEET_RAW not in wb.sheet_names:
+            raise ValueError(f"'{SHEET_RAW}' 시트를 찾을 수 없습니다.")
+
+        rows = wb.get_sheet_by_name(SHEET_RAW).to_python(skip_empty_area=False)
+        if len(rows) < 2:
+            raise ValueError(f"'{SHEET_RAW}' 시트에 데이터가 없습니다.")
+        return rows
 
     @staticmethod
     def _days_per_period(frame) -> dict[tuple[int, int], int]:
@@ -412,11 +391,9 @@ class WeeklyRawReaderService:
         return "\n\n".join(parts)
 
     def _build_report(self, frame, year: int, month: int, comment: str) -> dict:
-        month_frame = frame[
-            [d.year == year and d.month == month for d in frame["report_date"]]
-        ]
+        month_frame = _month_slice(frame, year, month)
         days = sorted({d for d in month_frame["report_date"]})
-        total_days = _days_in_month(year, month)
+        total_days = days_in_month(year, month)
 
         media = {
             label: self._media_sheet(month_frame[month_frame["campaign_type"] == label])
@@ -491,7 +468,7 @@ class WeeklyRawReaderService:
         부르므로 넣지 않는다.
         """
         def totals(y: int, m: int) -> dict:
-            sel = frame[[d.year == y and d.month == m for d in frame["report_date"]]]
+            sel = _month_slice(frame, y, m)
             return {k: float(sel[k].sum()) for k in _METRICS}
 
         current = totals(year, month)
@@ -529,7 +506,6 @@ class WeeklyRawReaderService:
     def _sa_delta(cls, label: str, current: dict, base: dict) -> dict:
         """증감률 행 — 기준이 0이면 0 으로 둔다(무한대를 화면에 흘리지 않는다)."""
         row = cls._sa_row(label, {k: 0.0 for k in _METRICS})
-        row["label"] = label
         for key, now in (
             ("impressions", "impressions"), ("clicks", "clicks"),
             ("cost_vat", "cost"), ("total_conv", "conversions"),
@@ -547,7 +523,14 @@ def _ratio(numerator: float, denominator: float) -> float:
     return 0.0 if (math.isnan(value) or math.isinf(value)) else value
 
 
-def _days_in_month(year: int, month: int) -> int:
-    import calendar
+def _month_slice(frame, year: int, month: int):
+    """frame 에서 report_date 가 해당 연·월인 행만."""
+    return frame[[d.year == year and d.month == month for d in frame["report_date"]]]
 
-    return calendar.monthrange(year, month)[1]
+
+def _latest_period(frame) -> tuple[int, int] | None:
+    """frame 에 담긴 가장 최근 (연, 월). 비어 있으면 None."""
+    if not len(frame):
+        return None
+    latest = max(frame["report_date"])
+    return (latest.year, latest.month)

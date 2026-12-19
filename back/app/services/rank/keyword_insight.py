@@ -22,7 +22,7 @@ import logging
 from dataclasses import dataclass
 
 from app.services.rank.naver_client import NaverSearchAdClient
-from app.services.rank.report_parser import normalize_keyword
+from app.services.rank.base import normalize_keyword
 
 logger = logging.getLogger(__name__)
 

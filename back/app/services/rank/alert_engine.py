@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
 
+from app.core.clock import aware_utc
 from app.models.keyword_watch_model import KeywordWatch
 from app.models.rank_alert_log_model import RankAlertLog
 from app.repositories.keyword_watch_repo import KeywordWatchRepository
@@ -28,18 +29,6 @@ logger = logging.getLogger(__name__)
 
 ALERT_DROP = "drop"
 ALERT_RECOVERED = "recovered"
-
-
-def _aware(dt: datetime | None) -> datetime | None:
-    """시간대 없는 값을 UTC 로 본다.
-
-    DateTime(timezone=True) 로 선언해도 SQLite 는 시간대를 잃는다. 그대로 비교하면
-    "can't compare offset-naive and offset-aware datetimes" 로 터지는데, 하필
-    쿨다운 계산처럼 한참 뒤에야 조건이 맞는 경로라 평소엔 드러나지 않는다.
-    """
-    if dt is None:
-        return None
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
 def decide_alert(watch: KeywordWatch, now: datetime) -> str | None:
@@ -63,7 +52,7 @@ def decide_alert(watch: KeywordWatch, now: datetime) -> str | None:
     if watch.breach_streak >= watch.breaches_required:
         if watch.alerted:
             return None  # 같은 하락은 한 번만
-        last = _aware(watch.last_alerted_at)
+        last = aware_utc(watch.last_alerted_at)
         if last is not None and now - last < timedelta(hours=watch.cooldown_hours):
             return None
         return ALERT_DROP

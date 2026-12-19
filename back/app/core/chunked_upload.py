@@ -51,6 +51,7 @@ MIN_FREE_DISK_BYTES = 1_024 * 1_024 * 1_024
 _ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{20,64}$")
 _NOT_FOUND = "업로드를 찾을 수 없습니다. 파일을 다시 선택해 주세요."
 _DATA_FILE = "data.bin"
+_META_FILE = "meta.json"
 
 
 def _root() -> Path:
@@ -82,10 +83,31 @@ class UploadMeta:
 
 def _read_meta(path: Path) -> UploadMeta:
     try:
-        raw = json.loads((path / "meta.json").read_text(encoding="utf-8"))
+        raw = json.loads((path / _META_FILE).read_text(encoding="utf-8"))
         return UploadMeta(**raw)
     except (OSError, ValueError, TypeError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_NOT_FOUND) from exc
+
+
+def _owned_meta(upload_id: str, owner_id: int) -> tuple[Path, UploadMeta]:
+    """업로드 경로와 메타. 형식이 틀리거나 남의 업로드면 똑같이 404 다."""
+    path = _dir(upload_id)
+    meta = _read_meta(path)
+    if meta.owner_id != owner_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_NOT_FOUND)
+    return path, meta
+
+
+def _part(path: Path, index: int) -> Path:
+    """index 번째 조각 파일의 경로."""
+    return path / f"part-{index:05d}"
+
+
+def too_large(limit_bytes: int) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+        detail=f"파일 크기가 {limit_bytes // (1_024 * 1_024)}MB를 초과합니다.",
+    )
 
 
 def _touch(path: Path) -> None:
@@ -150,26 +172,30 @@ def _too_many(detail: str) -> HTTPException:
     return HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=detail)
 
 
+_TOO_MANY_OPEN = "진행 중인 파일 업로드가 너무 많습니다. 잠시 후 다시 시도해 주세요."
+
+#: 상한 확인과 디렉터리 생성 사이에 다른 시작 요청이 끼어들지 못하게 한다(프로세스 1개).
+_start_lock = threading.Lock()
+
+
 def start(*, owner_id: int, filename: str, size: int, content_type: str) -> tuple[str, int, int]:
     """업로드를 시작하고 (upload_id, 조각 크기, 조각 수)를 돌려준다."""
     if size <= 0:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="빈 파일입니다.")
     limit = max_upload_bytes()
     if size > limit:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"파일 크기가 {limit // (1_024 * 1_024)}MB를 초과합니다.",
-        )
+        raise too_large(limit)
 
     with _start_lock:
         return _start_locked(owner_id=owner_id, filename=filename, size=size, content_type=content_type)
 
 
-#: 상한 확인과 디렉터리 생성 사이에 다른 시작 요청이 끼어들지 못하게 한다(프로세스 1개).
-_start_lock = threading.Lock()
+def _enforce_quota(owner_id: int, size: int) -> None:
+    """새 업로드 size 바이트를 받아도 되는지 확인한다. 안 되면 429.
 
-
-def _start_locked(*, owner_id: int, filename: str, size: int, content_type: str) -> tuple[str, int, int]:
+    순서: 만료분 정리 → 진행 중 업로드 수 → 사용자 바이트 → 전체 바이트 → 디스크.
+    바이트 상한은 재사용 대기분을 먼저 지워 보고, 그래도 넘으면 거절한다.
+    """
     # 상한을 세기 전에 만료분부터 비운다 — 오래된 찌꺼기 때문에 정상 업로드가 막히지 않게.
     purge_stale()
     existing = _existing_uploads()
@@ -177,7 +203,7 @@ def _start_locked(*, owner_id: int, filename: str, size: int, content_type: str)
     # 진행 중(아직 다 안 올라온) 업로드 수만 센다 — 완료된 것은 재사용 대기분이다.
     in_flight = [s for s in existing if s.meta.owner_id == owner_id and not s.complete]
     if len(in_flight) >= MAX_OPEN_PER_OWNER:
-        raise _too_many("진행 중인 파일 업로드가 너무 많습니다. 잠시 후 다시 시도해 주세요.")
+        raise _too_many(_TOO_MANY_OPEN)
 
     mine = [s for s in existing if s.meta.owner_id == owner_id]
     over_mine = sum(s.meta.size for s in mine) + size - MAX_BYTES_PER_OWNER
@@ -185,7 +211,7 @@ def _start_locked(*, owner_id: int, filename: str, size: int, content_type: str)
         kept_mine = _evict_completed(mine, over_mine)
         existing = [s for s in existing if s.meta.owner_id != owner_id] + kept_mine
         if sum(s.meta.size for s in kept_mine) + size > MAX_BYTES_PER_OWNER:
-            raise _too_many("진행 중인 파일 업로드가 너무 많습니다. 잠시 후 다시 시도해 주세요.")
+            raise _too_many(_TOO_MANY_OPEN)
 
     over_total = sum(s.meta.size for s in existing) + size - MAX_TOTAL_BYTES
     if over_total > 0:
@@ -197,6 +223,10 @@ def _start_locked(*, owner_id: int, filename: str, size: int, content_type: str)
     root.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(root).free - size < MIN_FREE_DISK_BYTES:
         raise _too_many("서버 저장 공간이 부족합니다. 잠시 후 다시 시도해 주세요.")
+
+
+def _start_locked(*, owner_id: int, filename: str, size: int, content_type: str) -> tuple[str, int, int]:
+    _enforce_quota(owner_id, size)
 
     upload_id = secrets.token_urlsafe(24)
     chunks = -(-size // CHUNK_BYTES)
@@ -211,15 +241,12 @@ def _start_locked(*, owner_id: int, filename: str, size: int, content_type: str)
         chunk_size=CHUNK_BYTES,
         created_at=time.time(),
     )
-    (path / "meta.json").write_text(json.dumps(asdict(meta)), encoding="utf-8")
+    (path / _META_FILE).write_text(json.dumps(asdict(meta)), encoding="utf-8")
     return upload_id, CHUNK_BYTES, chunks
 
 
 def put_chunk(upload_id: str, index: int, data: bytes, *, owner_id: int) -> None:
-    path = _dir(upload_id)
-    meta = _read_meta(path)
-    if meta.owner_id != owner_id:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_NOT_FOUND)
+    path, meta = _owned_meta(upload_id, owner_id)
     if not 0 <= index < meta.chunks:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="조각 번호가 올바르지 않습니다.")
     # 약속한 크기만 받는다 — 그래야 디스크 사용량이 파일 크기를 넘지 않는다.
@@ -227,18 +254,15 @@ def put_chunk(upload_id: str, index: int, data: bytes, *, owner_id: int) -> None
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="조각 크기가 올바르지 않습니다.")
     if (path / _DATA_FILE).exists():
         return  # 이미 다 모은 업로드 — 같은 조각을 다시 보낸 것이다
-    (path / f"part-{index:05d}").write_bytes(data)
+    _part(path, index).write_bytes(data)
     _touch(path)
 
 
 def status_of(upload_id: str, *, owner_id: int) -> bool:
     """업로드가 아직 쓸 수 있는지 — 화면이 같은 파일을 다시 쓰기 전에 묻는다."""
-    path = _dir(upload_id)
-    meta = _read_meta(path)
-    if meta.owner_id != owner_id:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_NOT_FOUND)
+    path, meta = _owned_meta(upload_id, owner_id)
     complete = (path / _DATA_FILE).exists() or all(
-        (path / f"part-{i:05d}").exists() for i in range(meta.chunks)
+        _part(path, i).exists() for i in range(meta.chunks)
     )
     if complete:
         _touch(path)
@@ -254,13 +278,12 @@ _assemble_lock = threading.Lock()
 
 def _assemble(path: Path, meta: UploadMeta, data_path: Path) -> None:
     """조각을 한 파일(data.bin)로 흘려 붙인다 — 메모리에 조각과 합본을 동시에 들지 않는다."""
-    parts = [path / f"part-{i:05d}" for i in range(meta.chunks)]
+    parts = [_part(path, i) for i in range(meta.chunks)]
     if not all(p.exists() for p in parts):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="파일 일부가 전송되지 않았습니다. 다시 올려 주세요.",
         )
-    # 조각을 한 파일로 흘려 붙인다 — 메모리에 조각과 합본을 동시에 들지 않는다.
     tmp = path / f"{_DATA_FILE}.tmp"
     with tmp.open("wb") as out:
         for p in parts:
@@ -276,10 +299,7 @@ def _load(upload_id: str, max_bytes: int | None) -> tuple[bytes, UploadMeta]:
     path = _dir(upload_id)
     meta = _read_meta(path)
     if max_bytes is not None and meta.size > max_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"파일 크기가 {max_bytes // (1_024 * 1_024)}MB를 초과합니다.",
-        )
+        raise too_large(max_bytes)
     data_path = path / _DATA_FILE
     # 같은 업로드를 두 요청이 처음 동시에 읽으면 합본 쓰기가 겹친다 — 합치는 동안만 잠근다.
     with _assemble_lock:

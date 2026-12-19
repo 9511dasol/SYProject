@@ -42,26 +42,20 @@ from app.schemas.rank_monitor_schema import (
     WatchUpdate,
 )
 from app.core.settings import settings
-from app.services.rank.alert_engine import AlertRunResult
 from app.services.rank.alert_factory import run_rank_alerts
-from app.services.rank.base import RankProviderError
+from app.services.rank.base import RankProviderError, normalize_keyword
 from app.services.rank.bid_estimate import MAX_POSITION, BidEstimateService
 from app.services.rank.collector import collect_ranks
-from app.services.rank.credentials import NO_ACCESS_MESSAGE, has_naver_access
+from app.services.rank.credentials import naver_unavailable_reason
 from app.services.rank.keyword_insight import KeywordInsightService
-from app.services.rank.naver_client import ERR_NOT_CONFIGURED, error_message
-from app.services.rank.report_parser import (
-    RankReportParseError,
-    normalize_keyword,
-    parse_rank_report,
-)
-from app.services.insight.baseline import AUTO_TOLERANCE_MAX, AUTO_TOLERANCE_MIN
+from app.services.rank.naver_client import error_message
+from app.services.rank.report_parser import RankReportParseError, parse_rank_report
+from app.services.insight.tolerance import AUTO_TOLERANCE_MAX, AUTO_TOLERANCE_MIN
 from app.services.rank_monitor_service import (
     AUTO_FALLBACK_TOLERANCE,
     AUTO_TOLERANCE_MIN_RECORDS,
     AUTO_TOLERANCE_WINDOW,
     LIST_HISTORY_RECORDS,
-    PerformanceSummary,
     effective_tolerance,
     ingest_observations,
     rank_trend,
@@ -92,18 +86,12 @@ router = APIRouter(
 )
 
 
-def _to_performance_out(perf: PerformanceSummary | None) -> PerformanceOut | None:
-    if perf is None:
-        return None
-    return PerformanceOut(
-        since=perf.since,
-        until=perf.until,
-        days=perf.days,
-        cost=perf.cost,
-        conversions=perf.conversions,
-        conv_amount=perf.conv_amount,
-        roas=perf.roas,
-    )
+def _get_watch_or_404(repo: KeywordWatchRepository, watch_id: int) -> KeywordWatch:
+    """감시 1건 — 없거나 타기업 것이면 404."""
+    watch = repo.get(watch_id)
+    if watch is None:
+        raise HTTPException(status_code=404, detail="감시 키워드를 찾을 수 없습니다.")
+    return watch
 
 
 def _to_watch_out(
@@ -113,6 +101,8 @@ def _to_watch_out(
 ) -> WatchOut:
     """감시 응답 하나. recent_desc 는 날짜 내림차순·날짜당 1건 이력(LIST_HISTORY_RECORDS건)
     — 성과 요약과 미니 추이를 같은 이력에서 만들어 서로 다른 날짜를 보지 않게 한다."""
+    records = len(ranked_history(recent_desc))
+    perf = summarize_performance(recent_desc)
     return WatchOut(
         id=watch.id,
         keyword=watch.keyword,
@@ -121,8 +111,8 @@ def _to_watch_out(
         tolerance=watch.tolerance,
         tolerance_mode=watch.tolerance_mode,
         effective_tolerance=effective_tolerance(watch, recent_desc),
-        tolerance_records=len(ranked_history(recent_desc)),
-        tolerance_auto_ready=len(ranked_history(recent_desc)) >= AUTO_TOLERANCE_MIN_RECORDS,
+        tolerance_records=records,
+        tolerance_auto_ready=records >= AUTO_TOLERANCE_MIN_RECORDS,
         breaches_required=watch.breaches_required,
         cooldown_hours=watch.cooldown_hours,
         alert_on_no_impression=watch.alert_on_no_impression,
@@ -140,7 +130,9 @@ def _to_watch_out(
             error_message(watch.last_error_code) if watch.last_error_code else None
         ),
         latest=SnapshotOut.model_validate(latest) if latest else None,
-        performance=_to_performance_out(summarize_performance(recent_desc)),
+        performance=(
+            PerformanceOut.model_validate(perf, from_attributes=True) if perf else None
+        ),
         trend=[RankPoint.model_validate(s) for s in rank_trend(recent_desc)],
     )
 
@@ -149,15 +141,6 @@ def _watch_out_single(repo: KeywordWatchRepository, watch: KeywordWatch) -> Watc
     """감시 1건 응답 — 최신 스냅샷·최근 성과·미니 추이를 같은 이력 한 번으로 만든다."""
     recent = repo.recent_desc(watch.id, LIST_HISTORY_RECORDS)
     return _to_watch_out(watch, recent[0] if recent else None, recent)
-
-
-def _to_alert_summary(result: AlertRunResult) -> AlertSummary:
-    return AlertSummary(
-        drops=result.drops,
-        recoveries=result.recoveries,
-        sent=result.sent,
-        skipped_reason=result.skipped_reason,
-    )
 
 
 def _evaluate_alerts(db: Session, company_id: int) -> AlertSummary:
@@ -169,7 +152,7 @@ def _evaluate_alerts(db: Session, company_id: int) -> AlertSummary:
     try:
         result = run_rank_alerts(db, company_id)
         db.commit()
-        return _to_alert_summary(result)
+        return AlertSummary.model_validate(result, from_attributes=True)
     except Exception as exc:
         db.rollback()
         logger.exception("순위 알림 평가 실패")
@@ -286,9 +269,7 @@ def update_watch(
     ctx: TenantContext = Depends(get_tenant_context),
 ) -> WatchOut:
     repo = KeywordWatchRepository(db, ctx.company_id)
-    watch = repo.get(watch_id)
-    if watch is None:
-        raise HTTPException(status_code=404, detail="감시 키워드를 찾을 수 없습니다.")
+    watch = _get_watch_or_404(repo, watch_id)
 
     changed = payload.model_dump(exclude_unset=True)
     for field_name, value in changed.items():
@@ -312,9 +293,7 @@ def delete_watch(
     """감시와 그 이력을 함께 삭제한다 (되돌릴 수 없음)."""
     user = ctx.user
     repo = KeywordWatchRepository(db, ctx.company_id)
-    watch = repo.get(watch_id)
-    if watch is None:
-        raise HTTPException(status_code=404, detail="감시 키워드를 찾을 수 없습니다.")
+    watch = _get_watch_or_404(repo, watch_id)
 
     keyword = watch.keyword
     repo.delete(watch)
@@ -331,9 +310,7 @@ def watch_history(
     ctx: TenantContext = Depends(get_tenant_context),
 ) -> WatchHistoryResponse:
     repo = KeywordWatchRepository(db, ctx.company_id)
-    watch = repo.get(watch_id)
-    if watch is None:
-        raise HTTPException(status_code=404, detail="감시 키워드를 찾을 수 없습니다.")
+    watch = _get_watch_or_404(repo, watch_id)
 
     items = repo.history(watch_id, limit=max(1, min(limit, 365)))
     return WatchHistoryResponse(
@@ -434,9 +411,7 @@ async def watch_bid_estimate(
     외부 API 를 디바이스 수만큼 호출하므로 스레드풀에서 돈다.
     """
     repo = KeywordWatchRepository(db, ctx.company_id)
-    watch = repo.get(watch_id)
-    if watch is None:
-        raise HTTPException(status_code=404, detail="감시 키워드를 찾을 수 없습니다.")
+    watch = _get_watch_or_404(repo, watch_id)
 
     service = BidEstimateService()
     base = BidEstimateResponse(
@@ -445,14 +420,9 @@ async def watch_bid_estimate(
         target_rank=watch.target_rank,
         rows=[],
     )
-    # 두 조건은 독립이다. 하나로 묶으면 "서비스는 미설정인데 접근권한은 있는"
-    # 경우가 분기를 그냥 빠져나가 미설정 서비스를 호출한다.
-    if not service.is_configured:
-        base.skipped_reason = error_message(ERR_NOT_CONFIGURED)
-        return base
-    # 서버 키는 특정 기업의 광고 계정이다 — 소유 기업 외에는 조회를 막는다.
-    if not has_naver_access(ctx.company_id):
-        base.skipped_reason = NO_ACCESS_MESSAGE
+    reason = naver_unavailable_reason(ctx.company_id, configured=service.is_configured)
+    if reason is not None:
+        base.skipped_reason = reason
         return base
 
     def _estimate() -> BidEstimateResponse:
@@ -463,9 +433,7 @@ async def watch_bid_estimate(
             logger.warning("예상 입찰가 조회 실패 (%s): %s", watch.keyword, exc.code)
             base.skipped_reason = exc.message
             return base
-        base.rows = [
-            BidRowOut(position=r.position, pc=r.pc, mobile=r.mobile) for r in result.rows
-        ]
+        base.rows = [BidRowOut.model_validate(r, from_attributes=True) for r in result.rows]
         return base
 
     return await run_in_threadpool(_estimate)
@@ -479,17 +447,12 @@ async def watch_insight(
 ) -> KeywordInsightResponse:
     """이 키워드가 얼마나 치열한가 — 검색량·경쟁정도·평균 노출 광고 수."""
     repo = KeywordWatchRepository(db, ctx.company_id)
-    watch = repo.get(watch_id)
-    if watch is None:
-        raise HTTPException(status_code=404, detail="감시 키워드를 찾을 수 없습니다.")
+    watch = _get_watch_or_404(repo, watch_id)
 
     service = KeywordInsightService()
-    if not service.is_configured:
-        return KeywordInsightResponse(
-            keyword=watch.keyword, skipped_reason=error_message(ERR_NOT_CONFIGURED)
-        )
-    if not has_naver_access(ctx.company_id):
-        return KeywordInsightResponse(keyword=watch.keyword, skipped_reason=NO_ACCESS_MESSAGE)
+    reason = naver_unavailable_reason(ctx.company_id, configured=service.is_configured)
+    if reason is not None:
+        return KeywordInsightResponse(keyword=watch.keyword, skipped_reason=reason)
 
     def _fetch() -> KeywordInsightResponse:
         try:
@@ -502,17 +465,7 @@ async def watch_insight(
                 keyword=watch.keyword,
                 skipped_reason="매체 키워드 도구에서 이 키워드를 찾지 못했습니다.",
             )
-        return KeywordInsightResponse(
-            keyword=insight.keyword,
-            monthly_pc=insight.monthly_pc,
-            monthly_mobile=insight.monthly_mobile,
-            pc_low_volume=insight.pc_low_volume,
-            mobile_low_volume=insight.mobile_low_volume,
-            competition=insight.competition,
-            ad_depth=insight.ad_depth,
-            ctr_pc=insight.ctr_pc,
-            ctr_mobile=insight.ctr_mobile,
-        )
+        return KeywordInsightResponse.model_validate(insight, from_attributes=True)
 
     return await run_in_threadpool(_fetch)
 
@@ -525,10 +478,11 @@ def collect_status(ctx: TenantContext = Depends(get_tenant_context)) -> CollectS
     전자만 보면 키를 소유하지 않은 기업에도 "연결됨"이라고 표시돼, 눌렀을 때
     남의 계정이 조회되거나(예전) 이유 없이 실패하는(지금) 화면이 된다.
     """
-    if not settings.is_naver_searchad_configured:
-        return CollectStatus(configured=False, message=error_message(ERR_NOT_CONFIGURED))
-    if not has_naver_access(ctx.company_id):
-        return CollectStatus(configured=False, message=NO_ACCESS_MESSAGE)
+    reason = naver_unavailable_reason(
+        ctx.company_id, configured=settings.is_naver_searchad_configured
+    )
+    if reason is not None:
+        return CollectStatus(configured=False, message=reason)
     return CollectStatus(
         configured=True,
         message="네이버 광고 API가 연결되어 자동으로 순위를 받아옵니다.",

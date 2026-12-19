@@ -18,19 +18,18 @@ from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
 
-from app.core.clock import local_today
+from app.core.clock import aware_utc, local_today
 from app.core.settings import settings
 from app.models.keyword_watch_model import KeywordWatch
 from app.repositories.keyword_watch_repo import KeywordWatchRepository
-from app.services.rank.base import RankProviderError
-from app.services.rank.credentials import NO_ACCESS_MESSAGE, has_naver_access
+from app.services.rank.base import RankProviderError, normalize_keyword
+from app.services.rank.credentials import naver_unavailable_reason
 from app.services.rank.naver_client import (
     ERR_KEYWORD_NOT_FOUND,
     ERR_NOT_CONFIGURED,
     error_message,
 )
 from app.services.rank.naver_provider import NaverRankProvider
-from app.services.rank.report_parser import normalize_keyword
 from app.services.rank_monitor_service import IngestSummary, ingest_observations
 
 logger = logging.getLogger(__name__)
@@ -51,13 +50,6 @@ class CollectResult:
     ingest: IngestSummary | None = None
 
 
-def _aware(dt: datetime | None) -> datetime | None:
-    """SQLite 는 시간대를 잃는다 — 비교 전에 UTC 로 맞춘다."""
-    if dt is None:
-        return None
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
-
-
 def _needs_resolution(watch: KeywordWatch, now: datetime) -> bool:
     """키워드 ID 를 (다시) 찾아야 하는가.
 
@@ -68,7 +60,7 @@ def _needs_resolution(watch: KeywordWatch, now: datetime) -> bool:
     """
     if watch.nv_keyword_ids is None:
         return True
-    synced = _aware(watch.nv_synced_at)
+    synced = aware_utc(watch.nv_synced_at)
     return synced is None or now - synced > _id_cache_max_age()
 
 
@@ -102,11 +94,11 @@ def collect_ranks(
     # 자격증명 소유 기업이 아니면 외부 호출 자체를 하지 않는다 — 공급자를
     # 만들기 전에 막는다. (주입받은 공급자는 가짜이므로 유출이 없어 건너뛴다)
     if provider is None:
-        if not settings.is_naver_searchad_configured:
-            result.skipped_reason = error_message(ERR_NOT_CONFIGURED)
-            return result
-        if not has_naver_access(company_id):
-            result.skipped_reason = NO_ACCESS_MESSAGE
+        reason = naver_unavailable_reason(
+            company_id, configured=settings.is_naver_searchad_configured
+        )
+        if reason is not None:
+            result.skipped_reason = reason
             return result
 
     provider = provider or NaverRankProvider()

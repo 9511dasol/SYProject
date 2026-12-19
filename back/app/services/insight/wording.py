@@ -156,7 +156,6 @@ def change_history_hint(media: str) -> str:
     return "매체 관리 화면의 변경 내역"
 
 
-# Jinja 템플릿에 그대로 넘기는 표기 함수들
 # ── 계절 보정 (B2) ───────────────────────────────────────────────────────────
 
 
@@ -256,6 +255,8 @@ def base_month_text(
             return f"{text}. 이번 상승의 일부는 기준 달이 평소보다 낮았던 탓일 수 있습니다."
     return f"{text}. 기준 달이 평소와 달랐다는 점을 함께 보세요."
 
+
+# Jinja 템플릿에 그대로 넘기는 표기 함수들
 TEMPLATE_HELPERS = {
     "amount_text": amount_text,
     "total_text": total_text,
