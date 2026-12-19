@@ -373,3 +373,59 @@ def test_csv_thousand_separators_are_parsed(campaign_csv):
     df = _read_csv(campaign_csv)
     assert list(df.columns) == CAMPAIGN_HEADER
     assert len(df) == 3
+
+
+# ── 분석(저장)과 내보내기(저장 없음)가 같은 KPI 를 만든다 ─────────────────────
+#
+# process_and_analyze 와 process_for_export 는 같은 계산을 공유한다. 한쪽만 고쳐
+# 두 결과가 갈라지면 '저장 없이 엑셀만 받기'와 저장 후 리포트 숫자가 달라진다.
+
+
+_NAVER_MEDIA = (
+    "네이버 검색광고 보고서\n"
+    "일별,캠페인유형,노출수,클릭수,총비용\n"
+    "2026.07.01.,파워링크,1000,100,50000\n"
+    "2026.07.02.,쇼핑검색,500,40,20000\n"
+).encode("utf-8-sig")
+
+_NAVER_CONV = (
+    "네이버 전환 보고서\n"
+    "일별,캠페인유형,전환 유형,총 전환수,총 전환매출액(원)\n"
+    "2026.07.01.,파워링크,구매완료,3,90000\n"
+    "2026.07.03.,파워링크,회원가입,2,0\n"
+).encode("utf-8-sig")
+
+
+def _export(files: list[tuple[bytes, str]]) -> tuple[dict, str]:
+    svc = MarketingService(_RecordingRepo())
+    conv_files, media_files = svc._classify(files)
+    return svc.process_for_export(conv_files, media_files)
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        ["google_conv"],
+        ["google_campaign"],
+        ["google_campaign", "google_conv"],
+        ["google_conv", "naver_media"],
+        ["naver_media", "naver_conv"],
+        ["naver_conv"],
+    ],
+)
+def test_export_builds_the_same_kpis_as_analysis(names, campaign_csv, conversion_csv):
+    files = {
+        "google_campaign": (campaign_csv, "캠페인데이터.csv"),
+        "google_conv": (conversion_csv, "전환데이터.csv"),
+        "naver_media": (_NAVER_MEDIA, "네이버.csv"),
+        "naver_conv": (_NAVER_CONV, "네이버전환.csv"),
+    }
+    batch = [files[n] for n in names]
+
+    analyzed, _ = _upload(batch)
+    exported, period = _export(batch)
+
+    assert period == analyzed["period"]
+    assert set(exported) == set(analyzed["media_kpis"])
+    for label, df in analyzed["media_kpis"].items():
+        assert exported[label].equals(df), label

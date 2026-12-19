@@ -620,6 +620,74 @@ def _interactive_write(company_id: int, timeout: float | None = None):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+def _save_or_restore(
+    df: pd.DataFrame,
+    company_id: int,
+    delete_undo_id: str,
+    pre_delete_rows: list[dict],
+    log_tag: str = "",
+) -> tuple[int, str]:
+    """새 데이터를 저장하고 (저장 행 수, 되돌리기 id) 를 돌려준다 — 엑셀 저장 두 경로가 함께 쓴다.
+
+    replace 저장이면 기간 삭제가 이미 커밋된 뒤라(커넥션 분리로 데드락을 피하려는 구조),
+    여기서 실패하면 지운 기간을 되돌려 놓아야 한 달치 데이터가 통째로 사라지지 않는다.
+    예외는 원래 것 그대로 다시 던진다 — 사용자에게 보일 문구는 호출부가 정한다.
+    log_tag 는 로그 끝에 붙일 표시(예: " (task=…)").
+    """
+    try:
+        saved, _, undo_id = MarketingRepository(None, company_id).save_mapped_dataframe(df)
+    except marketing_repo.SaveConflictError as exc:
+        # 새 데이터는 들어갔고 일부 키만 다른 쓰기의 값으로 남았다 — 지운 기간을 되돌리면
+        # 그 쓰기의 행까지 지우므로 그대로 알린다. 교체 전 상태는 삭제 스냅샷으로 되돌릴 수 있다.
+        if pre_delete_rows:
+            exc.undo_id = delete_undo_id
+        logger.error("엑셀 저장 겹침 — 교체 전 상태는 undo_id=%s%s", exc.undo_id, log_tag)
+        raise
+    except Exception:
+        if pre_delete_rows:
+            logger.exception("엑셀 저장 실패 — 삭제했던 %d개 행을 되돌립니다%s", len(pre_delete_rows), log_tag)
+            try:
+                marketing_repo.restore_rows(pre_delete_rows, company_id=company_id)
+            except Exception:
+                logger.exception("되돌리기 실패 — undo_id=%s 로 수동 복구가 필요합니다%s", delete_undo_id, log_tag)
+        raise
+
+    # replace 저장에서는 삭제가 되돌림의 기준이다. save_mapped_dataframe 이 만든 undo_id 는
+    # 이미 비워진 기간을 읽어 스냅샷이 비어 있어 아무것도 복원하지 못한다 — 삭제 직전에
+    # 떠 둔 스냅샷을 돌려줘야 "되돌리기"가 실제로 동작한다.
+    if pre_delete_rows:
+        undo_id = delete_undo_id
+    return saved, undo_id
+
+
+def _save_comments_quietly(
+    comments: dict[tuple[int, int], str], company_id: int, log_tag: str = ""
+) -> int:
+    """코멘트 저장 — 실패해도 이미 들어간 데이터를 되돌리지 않는다.
+
+    부가 정보라서, 여기서 실패를 올리면 "저장이 안 됐다"로 읽히고 사용자가 같은 파일을
+    다시 올린다. 로그만 남기고 0 을 돌려준다.
+    """
+    try:
+        return _save_period_comments(comments, company_id)
+    except Exception:
+        logger.exception("코멘트 저장 실패 (데이터는 저장됨)%s", log_tag)
+        return 0
+
+
+def _save_result_message(
+    periods: list[tuple[int, int]], replace: bool, deleted: int, saved: int, saved_comments: int
+) -> str:
+    scope = ", ".join(period_label(y, m) for y, m in periods)
+    if replace:
+        msg = f"{scope}: 기존 {deleted}개 행을 삭제하고 {saved}개 행으로 교체했습니다."
+    else:
+        msg = f"{scope}: {saved}개 행을 저장했습니다."
+    if saved_comments:
+        msg += f" 코멘트 {saved_comments}개 기간도 함께 저장했습니다."
+    return msg
+
+
 def _run_save_task(
     task_id: str,
     df: pd.DataFrame,
@@ -636,6 +704,7 @@ def _run_save_task(
     delete_rows_by_period(Session) 와 save_mapped_dataframe(_upsert 내부의 engine.begin())이
     서로 다른 커넥션을 사용하므로, 삭제를 먼저 커밋해 락을 해제한 뒤 저장해야 데드락을 피할 수 있다.
     """
+    log_tag = f" (task={task_id})"
     try:
         task_store.update_task(task_id, status="processing", progress=10)
 
@@ -650,54 +719,13 @@ def _run_save_task(
             task_store.update_task(task_id, progress=50)
 
             # ── 2단계: 새 데이터 저장 (_upsert 내부에서 engine.begin() 사용) ─────────
-            # 1단계 삭제가 이미 커밋됐으므로, 여기서 실패하면 지운 기간을 되돌려 놓아야
-            # 한 달치 데이터가 통째로 사라지지 않는다.
-            try:
-                saved, _, undo_id = MarketingRepository(None, company_id).save_mapped_dataframe(df)
-            except marketing_repo.SaveConflictError as exc:
-                # 새 데이터는 들어갔고 일부 키만 다른 쓰기의 값으로 남았다 — 지운 기간을 되돌리면
-                # 그 쓰기의 행까지 지우므로 그대로 알린다. 교체 전 상태는 삭제 스냅샷으로 되돌릴 수 있다.
-                if pre_delete_rows:
-                    exc.undo_id = delete_undo_id
-                logger.error("엑셀 저장 겹침 — 교체 전 상태는 undo_id=%s (task=%s)", exc.undo_id, task_id)
-                raise
-            except Exception:
-                if pre_delete_rows:
-                    logger.exception(
-                        "엑셀 저장 실패 — 삭제했던 %d개 행을 되돌립니다 (task=%s)", len(pre_delete_rows), task_id
-                    )
-                    try:
-                        marketing_repo.restore_rows(pre_delete_rows, company_id=company_id)
-                    except Exception:
-                        logger.exception(
-                            "되돌리기 실패 — undo_id=%s 로 수동 복구가 필요합니다 (task=%s)",
-                            delete_undo_id, task_id,
-                        )
-                raise
-
-        # replace 저장에서는 1단계 삭제가 되돌림의 기준이다. save_mapped_dataframe 이
-        # 만든 undo_id 는 이미 비워진 기간을 읽어 스냅샷이 비어 있어 아무것도 복원하지
-        # 못한다 — 삭제 직전에 떠 둔 스냅샷을 돌려줘야 "되돌리기"가 실제로 동작한다.
-        if pre_delete_rows:
-            undo_id = delete_undo_id
+            saved, undo_id = _save_or_restore(df, company_id, delete_undo_id, pre_delete_rows, log_tag)
 
         task_store.update_task(task_id, progress=90)
 
         # ── 3단계: 코멘트 — 실패해도 데이터 저장까지 실패로 만들지 않는다 ──────────
-        saved_comments = 0
-        if comments:
-            try:
-                saved_comments = _save_period_comments(comments, company_id)
-            except Exception:
-                logger.exception("코멘트 저장 실패 (데이터는 저장됨, task=%s)", task_id)
-
-        scope = ", ".join(period_label(y, m) for y, m in periods)
-        if replace:
-            msg = f"{scope}: 기존 {deleted}개 행을 삭제하고 {saved}개 행으로 교체했습니다."
-        else:
-            msg = f"{scope}: {saved}개 행을 저장했습니다."
-        if saved_comments:
-            msg += f" 코멘트 {saved_comments}개 기간도 함께 저장했습니다."
+        saved_comments = _save_comments_quietly(comments, company_id, log_tag) if comments else 0
+        msg = _save_result_message(periods, replace, deleted, saved, saved_comments)
 
         task_store.update_task(
             task_id,
@@ -1350,46 +1378,20 @@ def _save_excel_sync(
                 raise server_error("기존 데이터를 삭제하지 못했습니다. 잠시 후 다시 시도해 주세요.", exc)
 
         try:
-            saved, _, _undo_id = MarketingRepository(None, company_id).save_mapped_dataframe(df)
+            saved, _ = _save_or_restore(df, company_id, delete_undo_id, pre_delete_rows)
         except marketing_repo.SaveConflictError as exc:
-            # 새 데이터는 들어갔고 일부 키만 다른 쓰기의 값으로 남았다 — 되돌리지 않고 알린다(409).
-            # 교체 전 상태는 삭제 스냅샷으로 되돌릴 수 있다
-            if pre_delete_rows:
-                exc.undo_id = delete_undo_id
-            logger.error("엑셀 저장 겹침 — 교체 전 상태는 undo_id=%s", exc.undo_id)
+            # 새 데이터는 들어갔고 일부 키만 다른 쓰기의 값으로 남았다 — 되돌리지 않고 알린다(409)
             raise server_error("일부 행을 저장하지 못했습니다.", exc)
         except Exception as exc:
-            # 삭제는 이미 커밋됐다 — 되돌리지 않으면 해당 기간이 통째로 비어버린다.
-            if pre_delete_rows:
-                logger.exception("엑셀 저장 실패 — 삭제했던 %d개 행을 되돌립니다", len(pre_delete_rows))
-                try:
-                    marketing_repo.restore_rows(pre_delete_rows, company_id=company_id)
-                except Exception:
-                    logger.exception("되돌리기 실패 — undo_id=%s 로 수동 복구가 필요합니다", delete_undo_id)
             raise server_error("저장하지 못했습니다. 잠시 후 다시 시도해 주세요.", exc)
 
-    # 코멘트 저장이 실패해도 이미 들어간 데이터를 되돌리지는 않는다 — 부가 정보라서
-    # 여기서 500을 던지면 "저장이 안 됐다"로 읽히고 사용자가 같은 파일을 다시 올린다.
-    saved_comments = 0
-    if save_comment:
-        try:
-            saved_comments = _save_period_comments(comments, company_id)
-        except Exception:
-            logger.exception("코멘트 저장 실패 (데이터는 저장됨)")
-
-    scope = ", ".join(period_label(y, m) for y, m in periods)
-    if replace:
-        msg = f"{scope}: 기존 {deleted}개 행을 삭제하고 {saved}개 행으로 교체했습니다."
-    else:
-        msg = f"{scope}: {saved}개 행을 저장했습니다."
-    if saved_comments:
-        msg += f" 코멘트 {saved_comments}개 기간도 함께 저장했습니다."
+    saved_comments = _save_comments_quietly(comments, company_id) if save_comment else 0
     return {
         "saved_rows": saved,
         "deleted_rows": deleted if replace else 0,
         "saved_comments": saved_comments,
         "periods": [period_label(y, m) for y, m in periods],
-        "message": msg,
+        "message": _save_result_message(periods, replace, deleted, saved, saved_comments),
     }
 
 

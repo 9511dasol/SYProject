@@ -528,84 +528,7 @@ class MarketingService:
         이벤트 루프에서 실행되면 수십 MB CSV 를 처리하는 내내 서버 전체가 멈춘다.
         호출부는 BackgroundTasks 나 run_in_threadpool 로 스레드풀에서 돌린다.
         """
-        conv_dfs = [_read_csv(c) for c, _ in conv_files]
-        df_conv = (
-            pd.concat(conv_dfs, ignore_index=True).drop_duplicates()
-            if conv_dfs
-            else pd.DataFrame()
-        )
-        # 매체별로 전환 파일 형식이 달라 미리 갈라 둔다 — 한쪽 형식만 올라왔을 때
-        # 반대쪽 처리 코드가 없는 컬럼을 찾다 죽지 않도록.
-        google_conv = _google_conv_subset(df_conv if not df_conv.empty else None)
-        naver_conv = _naver_conv_subset(df_conv if not df_conv.empty else None)
-
-        media_kpis: dict[str, pd.DataFrame] = {}
-        # 이번 업로드에서 각 매체 라벨이 실제로 노출/클릭/비용(media) 또는 전환(conv)
-        # 데이터를 받았는지 기록 — 파일을 하나씩 나눠 올릴 때 DB에 이미 저장된 값이
-        # 이번에 빠진 쪽(예: 전환만 올리면서 media=0)으로 덮어써지는 걸 막기 위함.
-        media_authority: dict[str, bool] = {}
-        conv_authority: dict[str, bool] = {}
-
-        def _merge_kpis(target: dict, new_kpis: dict, has_media: bool, has_conv: bool) -> None:
-            for label, kpi_df in new_kpis.items():
-                if label in target:
-                    target[label] = (
-                        pd.concat([target[label], kpi_df], ignore_index=True)
-                        .groupby("date", as_index=False)
-                        .sum()
-                    )
-                else:
-                    target[label] = kpi_df
-                media_authority[label] = media_authority.get(label, False) or has_media
-                conv_authority[label] = conv_authority.get(label, False) or has_conv
-
-        for content, filename in media_files:
-            self._extract_period(filename, content)
-            df_media = _read_csv(content)
-            conv_arg = naver_conv
-            if _is_kakao(df_media):
-                _merge_kpis(media_kpis, self._calc_kakao_kpis(df_media), has_media=True, has_conv=False)
-            elif _is_single_media_daily(df_media):
-                _merge_kpis(
-                    media_kpis, self._calc_single_media_kpis(df_media, conv_arg),
-                    has_media=True, has_conv=conv_arg is not None,
-                )
-            elif _is_google_campaign(df_media):
-                _merge_kpis(
-                    media_kpis, self._calc_google_kpis(df_media, google_conv),
-                    has_media=True, has_conv=google_conv is not None,
-                )
-            else:
-                _merge_kpis(
-                    media_kpis, self._calc_kpis(df_media, conv_arg),
-                    has_media=True, has_conv=conv_arg is not None,
-                )
-                # 알 수 없는 캠페인유형 → 카카오SA 폴백
-                _merge_kpis(media_kpis, self._calc_unknown_as_kakao(df_media), has_media=True, has_conv=False)
-
-        # 어떤 매체 파일도 다루지 않은 전환 데이터를 노출·클릭·비용 없이 따로 반영한다.
-        # 두 경우에 걸린다:
-        #   1) 전환 파일만 올린 경우 (매체 파일이 아예 없음)
-        #   2) 구글 전환 + 네이버 매체처럼 섞어 올려 구글 캠페인 파일이 빠진 경우
-        #      — 예전에는 media_kpis 가 비어 있을 때만 이 블록을 타서, 2번에서 구글
-        #        전환이 에러 없이 통째로 사라졌다.
-        # 저장할 때는 has_media=False 로 표시해 DB에 이미 있는 노출·클릭·비용을 지키게 한다.
-        if not df_conv.empty:
-            if not media_files:
-                content, filename = conv_files[0]
-                self._extract_period(filename, content)
-
-            def _merge_conv_only(new_kpis: dict) -> None:
-                for label, kpi_df in new_kpis.items():
-                    if media_authority.get(label):
-                        continue  # 매체 파일이 이 라벨의 전환까지 이미 조인했다
-                    _merge_kpis(media_kpis, {label: kpi_df}, has_media=False, has_conv=True)
-
-            if google_conv is not None:
-                _merge_conv_only(self._calc_google_conv_only_kpis(google_conv))
-            if naver_conv is not None:
-                _merge_conv_only(self._calc_conv_only_kpis(naver_conv))
-
+        media_kpis, media_authority, conv_authority = self._build_kpis(conv_files, media_files)
         rows_saved, diff, undo_id = self.repo.save_from_kpis(media_kpis, media_authority, conv_authority)
 
         return {
@@ -624,7 +547,25 @@ class MarketingService:
     ) -> tuple[dict[str, pd.DataFrame], str]:
         """DB 저장 없이 KPI 계산만 수행 → Excel 내보내기용.
 
-        process_and_analyze 와 같은 이유로 동기 함수다.
+        process_and_analyze 와 같은 이유로 동기 함수다. 계산은 _build_kpis 를 함께 쓴다
+        — 예전엔 두 벌이라, 전환 CSV만 올리고 '저장 없이 엑셀만 받기'를 누르면 한쪽만
+        빈 리포트가 나온 적이 있다.
+        """
+        media_kpis, _, _ = self._build_kpis(conv_files, media_files)
+        return media_kpis, self.current_period
+
+    def _build_kpis(
+        self,
+        conv_files: list[FileEntry],
+        media_files: list[FileEntry],
+    ) -> tuple[dict[str, pd.DataFrame], dict[str, bool], dict[str, bool]]:
+        """CSV 를 읽어 매체 라벨별 일별 KPI 를 만든다 (저장하지 않음).
+
+        반환: (media_kpis, media_authority, conv_authority). authority 는 이번 업로드에서
+        각 라벨이 노출·클릭·비용(media) 또는 전환(conv) 데이터를 실제로 받았는지다 —
+        파일을 하나씩 나눠 올릴 때 DB에 이미 저장된 값이 이번에 빠진 쪽(예: 전환만
+        올리면서 media=0)으로 덮어써지는 걸 막는 데 쓴다.
+        기간(self.current_period)은 매체 파일마다, 매체 파일이 없으면 첫 전환 파일에서 읽는다.
         """
         conv_dfs = [_read_csv(c) for c, _ in conv_files]
         df_conv = (
@@ -632,12 +573,16 @@ class MarketingService:
             if conv_dfs
             else pd.DataFrame()
         )
+        # 매체별로 전환 파일 형식이 달라 미리 갈라 둔다 — 한쪽 형식만 올라왔을 때
+        # 반대쪽 처리 코드가 없는 컬럼을 찾다 죽지 않도록.
         google_conv = _google_conv_subset(df_conv if not df_conv.empty else None)
         naver_conv = _naver_conv_subset(df_conv if not df_conv.empty else None)
 
         media_kpis: dict[str, pd.DataFrame] = {}
+        media_authority: dict[str, bool] = {}
+        conv_authority: dict[str, bool] = {}
 
-        def _merge(media_kpis: dict, new_kpis: dict) -> None:
+        def _merge(new_kpis: dict, has_media: bool, has_conv: bool) -> None:
             for label, kpi_df in new_kpis.items():
                 if label in media_kpis:
                     media_kpis[label] = (
@@ -647,35 +592,53 @@ class MarketingService:
                     )
                 else:
                     media_kpis[label] = kpi_df
+                media_authority[label] = media_authority.get(label, False) or has_media
+                conv_authority[label] = conv_authority.get(label, False) or has_conv
 
         for content, filename in media_files:
             self._extract_period(filename, content)
             df_media = _read_csv(content)
             if _is_kakao(df_media):
-                _merge(media_kpis, self._calc_kakao_kpis(df_media))
+                _merge(self._calc_kakao_kpis(df_media), has_media=True, has_conv=False)
             elif _is_single_media_daily(df_media):
-                _merge(media_kpis, self._calc_single_media_kpis(df_media, naver_conv))
+                _merge(
+                    self._calc_single_media_kpis(df_media, naver_conv),
+                    has_media=True, has_conv=naver_conv is not None,
+                )
             elif _is_google_campaign(df_media):
-                _merge(media_kpis, self._calc_google_kpis(df_media, google_conv))
+                _merge(
+                    self._calc_google_kpis(df_media, google_conv),
+                    has_media=True, has_conv=google_conv is not None,
+                )
             else:
-                _merge(media_kpis, self._calc_kpis(df_media, naver_conv))
-                _merge(media_kpis, self._calc_unknown_as_kakao(df_media))
+                _merge(
+                    self._calc_kpis(df_media, naver_conv),
+                    has_media=True, has_conv=naver_conv is not None,
+                )
+                # 알 수 없는 캠페인유형 → 카카오SA 폴백
+                _merge(self._calc_unknown_as_kakao(df_media), has_media=True, has_conv=False)
 
-        # 매체 파일이 다루지 않은 전환 데이터도 반영 — process_and_analyze 와 같은 규칙.
-        # (전환 CSV만 올리고 '저장 없이 엑셀만 받기'를 누르면 빈 리포트가 나왔다)
+        # 어떤 매체 파일도 다루지 않은 전환 데이터를 노출·클릭·비용 없이 따로 반영한다.
+        # 두 경우에 걸린다:
+        #   1) 전환 파일만 올린 경우 (매체 파일이 아예 없음)
+        #   2) 구글 전환 + 네이버 매체처럼 섞어 올려 구글 캠페인 파일이 빠진 경우
+        #      — 예전에는 media_kpis 가 비어 있을 때만 이 블록을 타서, 2번에서 구글
+        #        전환이 에러 없이 통째로 사라졌다.
+        # 저장할 때는 has_media=False 로 표시해 DB에 이미 있는 노출·클릭·비용을 지키게 한다.
         if not df_conv.empty:
             if not media_files:
                 content, filename = conv_files[0]
                 self._extract_period(filename, content)
 
-            covered = set(media_kpis)
-
             def _merge_conv_only(new_kpis: dict) -> None:
-                _merge(media_kpis, {k: v for k, v in new_kpis.items() if k not in covered})
+                for label, kpi_df in new_kpis.items():
+                    if media_authority.get(label):
+                        continue  # 매체 파일이 이 라벨의 전환까지 이미 조인했다
+                    _merge({label: kpi_df}, has_media=False, has_conv=True)
 
             if google_conv is not None:
                 _merge_conv_only(self._calc_google_conv_only_kpis(google_conv))
             if naver_conv is not None:
                 _merge_conv_only(self._calc_conv_only_kpis(naver_conv))
 
-        return media_kpis, self.current_period
+        return media_kpis, media_authority, conv_authority
