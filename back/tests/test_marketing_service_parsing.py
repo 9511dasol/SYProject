@@ -10,8 +10,7 @@
 import pandas as pd
 import pytest
 
-from app.services.marketing_service import (
-    MarketingService,
+from app.services.marketing_csv import (
     _is_conversion,
     _is_google_campaign,
     _is_google_conversion,
@@ -23,6 +22,7 @@ from app.services.marketing_service import (
     _to_date,
     _to_number,
 )
+from app.services.marketing_service import MarketingService
 
 
 class _NullRepo:

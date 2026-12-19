@@ -1,11 +1,11 @@
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.security import get_db, validate_password_policy
 from app.core.tenant import TenantContext, get_admin_tenant_context, log_audit
 from app.models.user_model import User
 from app.repositories.user_repo import UserRepository
+from app.routers._account import change_role, create_account, ensure_email_available
 from app.schemas.user_admin_schema import (
     UserActiveUpdate,
     UserAdminCreate,
@@ -54,26 +54,14 @@ def create_user(
             detail="이 화면에서는 사원 계정만 만들 수 있습니다." if not ctx.is_dev else "dev 역할은 생성할 수 없습니다.",
         )
 
-    validate_password_policy(body.password)
-
-    repo = UserRepository(db)
-    if repo.get_by_email(body.email) is not None:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="이미 가입된 이메일입니다.")
-
-    try:
-        user = repo.create_user(
-            email=body.email,
-            password=body.password,
-            name=body.name,
-            role=body.role,
-            company_id=ctx.company_id,
-        )
-    except IntegrityError:
-        # 기업당 admin 1개 — DB partial unique 가 최종 방어선이다.
-        db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail="이 기업에는 이미 관리자 계정이 있습니다."
-        ) from None
+    user = create_account(
+        db,
+        email=body.email,
+        password=body.password,
+        name=body.name,
+        role=body.role,
+        company_id=ctx.company_id,
+    )
 
     log_audit(
         db,
@@ -103,13 +91,7 @@ def update_role(
     target = _target_in_scope(repo, ctx, user_id)
     before_role = target.role
 
-    try:
-        user = repo.set_role(target.id, body.role)
-    except IntegrityError:
-        db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail="이 기업에는 이미 관리자 계정이 있습니다."
-        ) from None
+    user = change_role(repo, target, body.role)
 
     log_audit(
         db,
@@ -134,8 +116,8 @@ def update_active(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="자신의 계정은 비활성화할 수 없습니다.")
 
     repo = UserRepository(db)
-    _target_in_scope(repo, ctx, user_id)
-    user = repo.set_active(user_id, body.is_active)
+    target = _target_in_scope(repo, ctx, user_id)
+    user = repo.set_active(target, body.is_active)
 
     log_audit(
         db,
@@ -160,8 +142,7 @@ def update_profile(
     user = _target_in_scope(repo, ctx, user_id)
 
     if body.email is not None and body.email != user.email:
-        if repo.get_by_email(body.email) is not None:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="이미 사용 중인 이메일입니다.")
+        ensure_email_available(repo, body.email, detail="이미 사용 중인 이메일입니다.")
 
     updated = repo.update_profile(user, name=body.name, email=body.email)
     log_audit(

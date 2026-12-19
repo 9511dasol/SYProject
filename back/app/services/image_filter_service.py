@@ -15,15 +15,25 @@ import asyncio
 import base64
 import io
 import logging
+import uuid
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from PIL import Image
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy.orm import Session
 
 from app.core.settings import settings
+from app.models.user_model import User
+from app.repositories.image_edit_record_repo import ImageEditRecordRepository
+from app.services import storage_service
 from app.services.token_usage import TokenUsage
 from app.services.image_ai_edit_service import generate_image
 from app.services.image_resize_service import resize_image
+
+if TYPE_CHECKING:
+    # image_filter_schema 가 이 모듈의 MAX_EDIT_VARIANTS 를 import 하므로 실행 시 import 하면 순환이 된다
+    from app.schemas.image_filter_schema import EditInput
 
 logger = logging.getLogger(__name__)
 
@@ -235,3 +245,46 @@ def _merge_usage(usages: list[TokenUsage | None]) -> TokenUsage | None:
         output=sum(u.output_tokens or 0 for u in present),
         total=sum(u.total_tokens or 0 for u in present),
     )
+
+
+# ── 결과 보관 ─────────────────────────────────────────────────────────────────
+
+def save_edit_result(db: Session, user: User, inp: "EditInput", result: EditResult) -> None:
+    """편집 결과를 스토리지 + 기록 테이블에 남긴다 (②-B — 2026-11-28 사용자 결정).
+
+    업로드 실패가 편집 응답을 막으면 안 된다 — 사용자는 이미 토큰을 썼고 결과를
+    받을 권리가 있다. 실패분은 로그에 남기고 성공한 장수만 기록한다. 보관하는
+    것은 **결과물뿐**이다: 업로드 원본은 지금처럼 메모리 처리 후 폐기한다
+    (원본에는 인물·타사 저작물이 섞일 수 있어 보관 범위를 최소로 유지한다).
+
+    경로는 기업·사용자 단위로 나눈다 — 11-26 의 "다른 기업 데이터가 섞여 보이는"
+    사고를 이미지에서 반복하지 않기 위한 격리다.
+    """
+    if user.company_id is None:
+        return  # 운영자(dev)는 기업 범위가 없다 — 보관 대상이 아니다
+
+    paths: list[str] = []
+    for variant in result.variants:
+        try:
+            ext = (variant.mime or "image/jpeg").rsplit("/", 1)[-1] or "jpg"
+            path = f"image-edits/{user.company_id}/{user.id}/{uuid.uuid4().hex}.{ext}"
+            storage_service.upload_bytes(
+                path, base64.b64decode(variant.image_base64), content_type=variant.mime
+            )
+            paths.append(path)
+        except Exception:
+            logger.exception("편집 결과 업로드 실패 — 해당 시안만 기록에서 제외")
+
+    try:
+        ImageEditRecordRepository(db).create(
+            user=user,
+            company_id=user.company_id,
+            image_filename=inp.filename,
+            thread_id=inp.thread_id,
+            prompt=inp.prompt,
+            image_paths=paths,
+            variant_count=len(result.variants),
+            mime=result.variants[0].mime if result.variants else "image/jpeg",
+        )
+    except Exception:
+        logger.exception("편집 기록 저장 실패 — 응답은 정상 반환")

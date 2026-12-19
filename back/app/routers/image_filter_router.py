@@ -1,8 +1,6 @@
 """AI 이미지 편집 라우터 — 얇은 HTTP 레이어."""
 
-import base64
 import logging
-import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -16,6 +14,7 @@ from app.core.security import get_current_user, get_db
 from app.core.settings import settings
 from app.models.user_model import User
 from app.repositories.image_edit_record_repo import ImageEditRecordRepository
+from app.routers._responses import stored_image_response
 from app.schemas.image_filter_schema import EditInput, get_edit_input
 from app.schemas.image_resize_schema import read_and_check_file, validate_content_length
 from app.services import storage_service
@@ -38,6 +37,7 @@ from app.services.image_filter_service import (
     EditResult,
     ImageEditError,
     edit_variants,
+    save_edit_result,
 )
 
 logger = logging.getLogger(__name__)
@@ -52,47 +52,6 @@ router = APIRouter(
 )
 
 _AI_BUDGET = Depends(require_ai_budget)
-
-
-def _persist_edit_record(db: Session, user: User, inp: EditInput, result: EditResult) -> None:
-    """편집 결과를 스토리지 + 기록 테이블에 남긴다 (②-B — 2026-11-28 사용자 결정).
-
-    업로드 실패가 편집 응답을 막으면 안 된다 — 사용자는 이미 토큰을 썼고 결과를
-    받을 권리가 있다. 실패분은 로그에 남기고 성공한 장수만 기록한다. 보관하는
-    것은 **결과물뿐**이다: 업로드 원본은 지금처럼 메모리 처리 후 폐기한다
-    (원본에는 인물·타사 저작물이 섞일 수 있어 보관 범위를 최소로 유지한다).
-
-    경로는 기업·사용자 단위로 나눈다 — 11-26 의 "다른 기업 데이터가 섞여 보이는"
-    사고를 이미지에서 반복하지 않기 위한 격리다.
-    """
-    if user.company_id is None:
-        return  # 운영자(dev)는 기업 범위가 없다 — 보관 대상이 아니다
-
-    paths: list[str] = []
-    for variant in result.variants:
-        try:
-            ext = (variant.mime or "image/jpeg").rsplit("/", 1)[-1] or "jpg"
-            path = f"image-edits/{user.company_id}/{user.id}/{uuid.uuid4().hex}.{ext}"
-            storage_service.upload_bytes(
-                path, base64.b64decode(variant.image_base64), content_type=variant.mime
-            )
-            paths.append(path)
-        except Exception:
-            logger.exception("편집 결과 업로드 실패 — 해당 시안만 기록에서 제외")
-
-    try:
-        ImageEditRecordRepository(db).create(
-            user=user,
-            company_id=user.company_id,
-            image_filename=inp.filename,
-            thread_id=inp.thread_id,
-            prompt=inp.prompt,
-            image_paths=paths,
-            variant_count=len(result.variants),
-            mime=result.variants[0].mime if result.variants else "image/jpeg",
-        )
-    except Exception:
-        logger.exception("편집 기록 저장 실패 — 응답은 정상 반환")
 
 
 @router.post("/analyze", response_model=ElementAnalysis, dependencies=[_AI_BUDGET])
@@ -168,15 +127,7 @@ def edit_history_image(
     if record is None or not (0 <= index < len(record.image_paths)):
         raise HTTPException(status_code=404, detail="이미지를 찾을 수 없습니다.")
 
-    content = storage_service.download_bytes(record.image_paths[index])
-    if content is None:
-        raise HTTPException(status_code=404, detail="이미지를 찾을 수 없습니다.")
-
-    return Response(
-        content=content,
-        media_type=record.mime or "image/jpeg",
-        headers={"Cache-Control": "private, max-age=3600"},
-    )
+    return stored_image_response(record.image_paths[index], record.mime or "image/jpeg")
 
 
 @router.delete("/history/{record_id}", status_code=204)
@@ -197,11 +148,9 @@ def delete_edit_history(
         raise HTTPException(status_code=404, detail="기록을 찾을 수 없습니다.")
 
     # 스토리지 객체도 함께 정리 (실패해도 레코드 삭제는 진행 — heading 삭제와 같은 판단)
-    for path in record.image_paths:
-        try:
-            storage_service.delete_object(path)
-        except Exception:
-            logger.exception("기록 삭제 중 이미지 객체 삭제 실패 (path=%s)", path)
+    storage_service.delete_objects_quietly(
+        record.image_paths, context="기록 삭제 중 이미지 객체 삭제 실패"
+    )
 
     repo.delete(record)
     return Response(status_code=204)
@@ -292,7 +241,7 @@ async def edit_endpoint(
 
     # 결과 보관(스토리지 업로드 + 기록 행) — 실패해도 응답은 그대로 나간다.
     # 업로드는 네트워크 I/O 라 이벤트 루프 밖에서 처리한다.
-    await run_in_threadpool(_persist_edit_record, db, current_user, inp, result)
+    await run_in_threadpool(save_edit_result, db, current_user, inp, result)
 
     # 사용량 기록도 커밋을 동반하는 DB 쓰기라 이벤트 루프 밖에서 처리한다.
     # 장수를 프롬프트 로그에 남긴다 — 사용량 로그만 보고도 "왜 이 건이 4배인지"가

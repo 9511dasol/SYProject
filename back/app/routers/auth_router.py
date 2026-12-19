@@ -16,6 +16,7 @@ from app.core.settings import settings
 from app.core.tenant import SY_COMPANY_ID
 from app.models.user_model import User
 from app.repositories.user_repo import AccountLockedError, UserRepository
+from app.routers._account import ensure_email_available
 from app.schemas.auth_schema import (
     AccessTokenResponse,
     PasswordChange,
@@ -62,8 +63,7 @@ def register(request: Request, body: UserCreate, db: Session = Depends(get_db)):
     validate_password_policy(body.password)
 
     repo = UserRepository(db)
-    if repo.get_by_email(body.email) is not None:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="이미 가입된 이메일입니다.")
+    ensure_email_available(repo, body.email)
 
     # 개발 환경 전용 경로 — 시드 기업 sy 소속의 member 로 만든다.
     user = repo.create_user(
@@ -139,8 +139,7 @@ def update_me(
 ):
     repo = UserRepository(db)
     if body.email is not None and body.email != current_user.email:
-        if repo.get_by_email(body.email) is not None:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="이미 사용 중인 이메일입니다.")
+        ensure_email_available(repo, body.email, detail="이미 사용 중인 이메일입니다.")
 
     user = repo.update_profile(current_user, name=body.name, email=body.email)
     return _to_user_out(user)

@@ -23,7 +23,7 @@ from app.models.keyword_watch_model import KeywordWatch
 from app.models.rank_alert_log_model import RankAlertLog
 from app.repositories.keyword_watch_repo import KeywordWatchRepository
 from app.services.mail.base import AbstractMailSender
-from app.services.rank_monitor_service import PERF_WINDOW_DAYS, summarize_performance
+from app.services.rank.performance import PERF_WINDOW_DAYS, summarize_performance
 
 logger = logging.getLogger(__name__)
 

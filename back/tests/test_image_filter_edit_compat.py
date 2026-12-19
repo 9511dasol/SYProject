@@ -54,7 +54,7 @@ def client(monkeypatch):
     monkeypatch.setattr(image_filter_router, "log_ai_usage", lambda **kwargs: None)
     # 이 파일의 관심사는 응답 형태(JSON vs 바이너리)다 — 결과 보관은
     # test_image_filter_history 가 검증하므로 여기선 꺼서 실제 스토리지 호출을 막는다.
-    monkeypatch.setattr(image_filter_router, "_persist_edit_record", lambda *a, **k: None)
+    monkeypatch.setattr(image_filter_router, "save_edit_result", lambda *a, **k: None)
 
     engine = create_engine(
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool

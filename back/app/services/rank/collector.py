@@ -24,13 +24,13 @@ from app.models.keyword_watch_model import KeywordWatch
 from app.repositories.keyword_watch_repo import KeywordWatchRepository
 from app.services.rank.base import RankProviderError, normalize_keyword
 from app.services.rank.credentials import naver_unavailable_reason
+from app.services.rank.ingest import IngestSummary, ingest_observations
 from app.services.rank.naver_client import (
     ERR_KEYWORD_NOT_FOUND,
     ERR_NOT_CONFIGURED,
     error_message,
 )
 from app.services.rank.naver_provider import NaverRankProvider
-from app.services.rank_monitor_service import IngestSummary, ingest_observations
 
 logger = logging.getLogger(__name__)
 

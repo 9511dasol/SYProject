@@ -174,7 +174,7 @@ def client(db_session, monkeypatch):
 
     monkeypatch.setattr(heading_router, "generate_headings", fake_generate)
     monkeypatch.setattr(heading_router, "log_ai_usage", lambda **kwargs: None)
-    monkeypatch.setattr(heading_router, "_upload_thumbnail", lambda user_id, b: None)
+    monkeypatch.setattr(heading_service, "_upload_thumbnail", lambda user_id, b: None)
 
     app = FastAPI()
     app.state.limiter = limiter

@@ -5,9 +5,14 @@
 연결이 끊길 수 있어(WinError 10054 등), Storage REST API를 통해 별도로 전송한다.
 """
 
+import logging
+from collections.abc import Iterable
+
 import httpx
 
 from app.core.settings import settings
+
+logger = logging.getLogger(__name__)
 
 _EXCEL_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
@@ -85,6 +90,19 @@ def delete_object(path: str) -> None:
     if resp.status_code == 200 or _is_not_found(resp):
         return
     resp.raise_for_status()
+
+
+def delete_objects_quietly(paths: Iterable[str], *, context: str) -> None:
+    """여러 객체를 지우되, 하나가 실패해도 로그만 남기고 나머지를 계속 지운다.
+
+    DB 레코드 삭제를 스토리지 실패로 막지 않으려는 호출부(기록 삭제·기업 삭제)용이다.
+    context 는 실패 로그의 앞부분에 그대로 쓰인다.
+    """
+    for path in paths:
+        try:
+            delete_object(path)
+        except Exception:
+            logger.exception("%s (path=%s)", context, path)
 
 
 def download_bytes(path: str) -> bytes | None:

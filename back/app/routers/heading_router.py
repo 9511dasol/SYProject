@@ -1,7 +1,6 @@
 """헤딩 문구 추천 라우터 — 얇은 HTTP 레이어."""
 
 import logging
-import uuid
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
@@ -14,6 +13,7 @@ from app.core.security import get_current_user, get_db
 from app.core.settings import settings
 from app.models.user_model import User
 from app.repositories.heading_suggestion_repo import HeadingSuggestionRepository
+from app.routers._responses import stored_image_response
 from app.schemas.heading_schema import (
     HeadingHistoryResponse,
     HeadingInput,
@@ -26,24 +26,11 @@ from app.services.ai_usage import log_ai_usage
 from app.services.heading_service import (
     HeadingGenerationError,
     generate_headings,
-    merge_platform_headings,
+    save_heading_result,
 )
 
 logger = logging.getLogger(__name__)
 
-
-def _upload_thumbnail(user_id: int, thumbnail_bytes: bytes) -> str | None:
-    """썸네일을 Supabase Storage에 올리고 object path를 반환한다.
-
-    스토리지 업로드가 실패해도 문구 생성/저장 자체는 성공시켜야 하므로
-    실패 시 None을 반환하고 로그만 남긴다 (이미지 없이 텍스트만 저장됨).
-    """
-    path = f"headings/{user_id}/{uuid.uuid4().hex}.jpg"
-    try:
-        return storage_service.upload_bytes(path, thumbnail_bytes, content_type="image/jpeg")
-    except Exception:
-        logger.exception("헤딩 썸네일 업로드 실패 — 이미지 없이 저장")
-        return None
 
 router = APIRouter(
     prefix="/api/heading",
@@ -95,22 +82,15 @@ async def suggest_headings(
     # 썸네일을 Storage에 저장하고, 생성 결과를 사용자별 히스토리로 저장 (페이지 재접속 시 복원용).
     # 업로드는 동기 httpx(타임아웃 120초), 뒤이은 저장도 동기 DB 커밋이라 묶어서 스레드풀로 넘긴다.
     def _persist():
-        repo = HeadingSuggestionRepository(db)
-        new_items = [h.model_dump() for h in result.headings]
-
-        if target_record is not None:
-            # 플랫폼별 재생성 — 기존 기록의 해당 플랫폼만 교체 (썸네일은 같은
-            # 이미지이므로 재업로드하지 않는다. 히스토리에 부분 기록이 늘지 않음)
-            merged = merge_platform_headings(target_record.headings, new_items, platform)
-            record = repo.update_headings(target_record, merged)
-        else:
-            image_path = _upload_thumbnail(current_user.id, thumbnail_bytes)
-            record = repo.create(
-                user=current_user,
-                image_filename=inp.filename,
-                image_path=image_path,
-                headings=new_items,
-            )
+        record = save_heading_result(
+            db,
+            current_user,
+            inp,
+            result,
+            thumbnail_bytes,
+            platform=platform,
+            target_record=target_record,
+        )
 
         log_ai_usage(
             user=current_user,
@@ -156,15 +136,7 @@ def heading_history_image(
     if record is None or record.user_id != current_user.id or not record.image_path:
         raise HTTPException(status_code=404, detail="이미지를 찾을 수 없습니다.")
 
-    content = storage_service.download_bytes(record.image_path)
-    if content is None:
-        raise HTTPException(status_code=404, detail="이미지를 찾을 수 없습니다.")
-
-    return Response(
-        content=content,
-        media_type="image/jpeg",
-        headers={"Cache-Control": "private, max-age=3600"},
-    )
+    return stored_image_response(record.image_path, "image/jpeg")
 
 
 @router.delete("/history/{suggestion_id}", status_code=204)
@@ -181,10 +153,9 @@ def delete_heading_history(
 
     # 저장된 썸네일도 함께 정리 (실패해도 DB 레코드 삭제는 진행)
     if record.image_path:
-        try:
-            storage_service.delete_object(record.image_path)
-        except Exception:
-            logger.exception("헤딩 썸네일 삭제 실패 (레코드는 삭제 진행)")
+        storage_service.delete_objects_quietly(
+            [record.image_path], context="헤딩 썸네일 삭제 실패 (레코드는 삭제 진행)"
+        )
 
     repo.delete(record)
     return Response(status_code=204)

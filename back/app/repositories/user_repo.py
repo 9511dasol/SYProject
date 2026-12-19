@@ -109,19 +109,13 @@ class UserRepository:
             self.db.commit()
         return user
 
-    def set_role(self, user_id: int, role: str) -> User | None:
-        user = self.get_by_id(user_id)
-        if user is None:
-            return None
+    def set_role(self, user: User, role: str) -> User:
         user.role = role
         self.db.commit()
         self.db.refresh(user)
         return user
 
-    def set_active(self, user_id: int, is_active: bool) -> User | None:
-        user = self.get_by_id(user_id)
-        if user is None:
-            return None
+    def set_active(self, user: User, is_active: bool) -> User:
         user.is_active = is_active
         self.db.commit()
         self.db.refresh(user)

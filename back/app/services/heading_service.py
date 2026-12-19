@@ -7,20 +7,29 @@
   4. HeadingResponse 반환
 """
 
+import logging
 import re
+import uuid
 from typing import NamedTuple
 
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 from pydantic import ValidationError
+from sqlalchemy.orm import Session
 
 from app.core.settings import settings
-from app.schemas.heading_schema import HeadingResponse
+from app.models.heading_suggestion_model import HeadingSuggestion
+from app.models.user_model import User
+from app.repositories.heading_suggestion_repo import HeadingSuggestionRepository
+from app.schemas.heading_schema import HeadingInput, HeadingResponse
+from app.services import storage_service
 from app.services.genai_options import build_genai_client
 from app.services.image_util import make_thumbnail_jpeg
 from app.services.llm_json import parse_json_object, strip_code_fence
 from app.services.token_usage import TokenUsage
+
+logger = logging.getLogger(__name__)
 
 # ── 클라이언트 (지연 초기화) ──────────────────────────────────────────────────
 
@@ -392,3 +401,53 @@ def merge_platform_headings(
         else:
             merged.extend(h for h in existing if h.get("platform") == name)
     return [{**h, "id": i} for i, h in enumerate(merged, start=1)]
+
+
+# ── 결과 저장 ─────────────────────────────────────────────────────────────────
+
+def _upload_thumbnail(user_id: int, thumbnail_bytes: bytes) -> str | None:
+    """썸네일을 Supabase Storage에 올리고 object path를 반환한다.
+
+    스토리지 업로드가 실패해도 문구 생성/저장 자체는 성공시켜야 하므로
+    실패 시 None을 반환하고 로그만 남긴다 (이미지 없이 텍스트만 저장됨).
+    """
+    path = f"headings/{user_id}/{uuid.uuid4().hex}.jpg"
+    try:
+        return storage_service.upload_bytes(path, thumbnail_bytes, content_type="image/jpeg")
+    except Exception:
+        logger.exception("헤딩 썸네일 업로드 실패 — 이미지 없이 저장")
+        return None
+
+
+def save_heading_result(
+    db: Session,
+    user: User,
+    inp: HeadingInput,
+    result: HeadingResponse,
+    thumbnail_bytes: bytes,
+    *,
+    platform: str | None,
+    target_record: HeadingSuggestion | None,
+) -> HeadingSuggestion:
+    """생성 결과를 사용자별 히스토리에 저장하고 저장된 기록을 돌려준다.
+
+    target_record 가 있으면 그 기록의 해당 플랫폼 문구만 교체하고, 없으면 썸네일을
+    올린 뒤 새 기록을 만든다. 사용량 기록은 호출부(라우터)가 한다.
+    """
+    repo = HeadingSuggestionRepository(db)
+    new_items = [h.model_dump() for h in result.headings]
+
+    if target_record is not None:
+        # 플랫폼별 재생성 — 기존 기록의 해당 플랫폼만 교체 (썸네일은 같은
+        # 이미지이므로 재업로드하지 않는다. 히스토리에 부분 기록이 늘지 않음)
+        merged = merge_platform_headings(target_record.headings, new_items, platform)
+        record = repo.update_headings(target_record, merged)
+    else:
+        image_path = _upload_thumbnail(user.id, thumbnail_bytes)
+        record = repo.create(
+            user=user,
+            image_filename=inp.filename,
+            image_path=image_path,
+            headings=new_items,
+        )
+    return record

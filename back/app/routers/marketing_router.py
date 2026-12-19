@@ -54,7 +54,8 @@ from app.services.report_formats import detect as detect_report_format
 from app.services.llm import build_llm
 from app.services.mail import MailSendError, build_mail_sender, mail_config_error
 from app.services.marketing_report import build_report, db_rows_to_media_kpis
-from app.services.marketing_service import FileEntry, MarketingService
+from app.services.marketing_csv import FileEntry
+from app.services.marketing_service import MarketingService
 from app.services.marketing_summary import build_summary
 
 logger = logging.getLogger(__name__)

@@ -25,7 +25,7 @@ from app.models.marketing_model import MarketingData
 from app.models.rank_alert_log_model import RankAlertLog
 from app.models.user_model import User
 from app.routers import dev_router
-from app.services import trial_service
+from app.services import trial_seed, trial_service
 from app.services.rank_monitor_service import compute_streak
 
 _TABLES = [
@@ -216,11 +216,11 @@ def test_trial_sandbox_seeds_rank_watches_with_history(client, session_factory):
 
     db = session_factory()
     watches = db.query(KeywordWatch).filter_by(company_id=cid).all()
-    assert len(watches) == len(trial_service._SAMPLE_RANK_WATCHES)
+    assert len(watches) == len(trial_seed._SAMPLE_RANK_WATCHES)
 
     snapshots = db.query(KeywordRankSnapshot).filter_by(company_id=cid).all()
     assert len(snapshots) == sum(
-        len(ranks) for *_, ranks in trial_service._SAMPLE_RANK_WATCHES
+        len(ranks) for *_, ranks in trial_seed._SAMPLE_RANK_WATCHES
     )
     # 스냅샷도 기업에 직접 귀속돼야 한다 — 격리·삭제가 전 테이블에서 같은 비교를 쓴다.
     assert {s.company_id for s in snapshots} == {cid}

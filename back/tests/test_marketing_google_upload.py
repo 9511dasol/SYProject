@@ -15,7 +15,8 @@ from sqlalchemy.pool import StaticPool
 from app.models.marketing_model import MarketingData, resolve_total_conv
 from app.repositories import marketing_repo
 from app.repositories.marketing_repo import MarketingRepository
-from app.services.marketing_service import MarketingService, _read_csv
+from app.services.marketing_csv import _read_csv
+from app.services.marketing_service import MarketingService
 
 CAMPAIGN_HEADER = ["일", "캠페인 유형", "캠페인", "광고그룹", "기기", "노출수", "클릭수", "비용(VAT포함)"]
 CONVERSION_HEADER = ["일", "캠페인 유형", "캠페인", "광고그룹", "기기", "전환 액션", "전환", "모든 전환 가치"]

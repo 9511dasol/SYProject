@@ -2,7 +2,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field, field_validator
 
-from app.services.excel_service import SUMMARY_BUDGET_ROWS
+from app.services.report_template_layout import SUMMARY_BUDGET_ROWS
 
 # 엑셀 summary '■ 매체별 예산' 구간에 자리가 있는 매체 — 여기 없는 이름은 받아도 쓸 곳이 없다.
 BUDGET_MEDIA: tuple[str, ...] = tuple(SUMMARY_BUDGET_ROWS)

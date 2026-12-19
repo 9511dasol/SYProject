@@ -327,26 +327,39 @@ back/
 ├── app/
 │   ├── main.py            앱 조립 · 미들웨어 · 라우터 등록 · 기동 순서
 │   ├── jobs.py            스케줄러와 정기 작업(월간 리포트 · 만료 정리 · 순위 수집/알림)
-│   ├── routers/           15개 라우터 (marketing · auth · heading · admin 등)
+│   ├── routers/           라우터 (marketing · auth · heading · admin · dev 등)
+│   │   ├── dev_router/    /api/dev/* — companies · users · trials · audit_logs 로 나뉜 패키지
+│   │   ├── _account.py    계정 생성 · 역할 변경 · 이메일 중복 검사 공용 헬퍼
+│   │   └── _responses.py  저장 이미지 응답(404 · 캐시 헤더) 공용 헬퍼
 │   ├── services/
 │   │   ├── llm/           AbstractLLMClient + Claude · Gemini · OpenAI 구현
 │   │   ├── mail/          AbstractMailSender + Resend · SMTP 구현
 │   │   ├── analysis_service.py       KPI 집계 · 추세 판정
 │   │   ├── comment_service.py        프롬프트 렌더 + LLM 호출
 │   │   ├── report_orchestrator.py    분석→코멘트→HTML→발송 파이프라인
-│   │   ├── marketing_service.py      CSV 파싱 · 매체 판별 · KPI 계산
+│   │   ├── rank/                     순위 모니터링 — performance(성과 요약·추이) · judgement(목표 이탈 판정) · ingest(관측값 적재) · collector · alert_engine
+│   │   ├── rank_monitor_service.py   예전 import 경로용 재노출 모듈(본체는 rank/)
+│   │   ├── marketing_csv.py          CSV 판독 · 형식(매체) 판별 · 기간 추출
+│   │   ├── marketing_service.py      KPI 계산 · 저장 흐름
+│   │   ├── marketing_report.py       매체별 일별 KPI → 대시보드 응답(ReportResponse)
+│   │   ├── marketing_summary.py      /summary 조립 — 기간 비교 · 기여도 분해 · 평소 범위
+│   │   ├── company_overview.py       dev 기업 목록의 기업별 현황 집계
+│   │   ├── image_edit_retention.py   보관 기간 지난 이미지 편집 결과 정리
 │   │   ├── excel_service.py          리포트 엑셀 생성
+│   │   ├── report_template_layout.py 리포트 엑셀 템플릿 시트·좌표·컬럼 표
+│   │   ├── trial_service.py          체험 발급 · 연장 · 삭제 · 만료 정리
+│   │   ├── trial_seed.py             체험 샌드박스 샘플 데이터 시드
 │   │   └── task_store.py             DB 기반 백그라운드 작업 상태
-│   ├── repositories/      쿼리 계층
+│   ├── repositories/      쿼리 계층 (marketing_write_lock.py = 기업별 쓰기 잠금, audit_log_repo.py = 감사 로그 조회)
 │   ├── models/            SQLAlchemy 모델
 │   ├── schemas/           Pydantic 요청·응답 스키마
 │   ├── templates/
 │   │   ├── prompts/       LLM 프롬프트 (Jinja2)
 │   │   └── email/         리포트 메일 HTML
 │   ├── assets/            리포트 엑셀 템플릿
-│   └── core/              설정 · 보안 · 플래그 · 예산 · 리밋
-├── migrations/            Alembic 리비전 7개
+│   └── core/              설정 · 보안 · 플래그 · 예산 · 리밋 · 기동 준비(startup.py)
+├── migrations/            Alembic 리비전
 ├── scripts/               migrate · 백필 · 템플릿 리셋
-├── tests/                 pytest 모듈 23개
+├── tests/                 pytest
 └── init_vectordb.py       pgvector 초기화 · 임베딩 적재 (9절)
 ```
