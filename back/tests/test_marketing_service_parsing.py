@@ -22,7 +22,7 @@ from app.services.marketing_csv import (
     _to_date,
     _to_number,
 )
-from app.services.marketing_service import MarketingService
+from app.services.marketing_service import MarketingService, _naver_media_by_type
 
 
 class _NullRepo:
@@ -333,10 +333,10 @@ def test_classify_splits_conversion_and_media_files(svc):
 # ── 전환 없는 매체(카카오·미분류)의 비율 지표 ───────────────────────────────
 
 
-def test_kakao_and_unknown_media_keep_their_current_roas(svc):
-    """카카오는 roas 를 비용/비용(=1)로, 미분류는 0 으로 둔다 — 현재 동작을 고정한다.
+def test_kakao_and_unknown_media_have_zero_roas_without_revenue(svc):
+    """카카오·미분류는 매출이 없으니 roas = 매출/비용 = 0 이다.
 
-    roas 값을 바로잡는 것은 별도 결정이라, 리팩토링이 이 값을 바꾸지 않는지만 본다.
+    예전 카카오는 비용/비용(=1, 100%)으로 계산해 매출이 있는 것처럼 보였다.
     """
     kakao = pd.DataFrame({
         "시작일": ["2026-06-01", "2026-06-02"],
@@ -350,7 +350,7 @@ def test_kakao_and_unknown_media_keep_their_current_roas(svc):
     k = svc._calc_kakao_kpis(kakao)["카카오SA"]
     u = svc._calc_unknown_as_kakao(unknown)["카카오SA"].iloc[0]
 
-    assert list(k["roas"]) == [1.0, 0.0]
+    assert list(k["roas"]) == [0.0, 0.0]
     assert u["roas"] == 0.0
     for row in (k.iloc[0], u):
         assert row["conv_rate"] == 0.0 and row["conv_cost"] == 0.0
@@ -380,6 +380,11 @@ def _naver_media_df() -> pd.DataFrame:
     })
 
 
+def _naver_sa_kpis(svc, df_media, df_conv) -> pd.DataFrame:
+    """네이버 매체 df 의 파워링크 행 → 네이버 전환을 조인한 네이버SA 일별 KPI."""
+    return svc._finalize_daily_kpis(_naver_media_by_type(df_media)["파워링크"], df_conv, "파워링크")
+
+
 def _naver_conv_df() -> pd.DataFrame:
     return pd.DataFrame({
         "일별": ["2026.07.01.", "2026.07.03.", "2026.07.01."],
@@ -392,7 +397,7 @@ def _naver_conv_df() -> pd.DataFrame:
 
 def test_naver_conversions_join_only_onto_media_days(svc):
     """매체에 없는 날짜의 네이버 전환은 버리고(left 조인), 없는 전환 유형은 0 이다."""
-    daily = svc._calc_kpis(_naver_media_df(), _naver_conv_df())["네이버SA"]
+    daily = _naver_sa_kpis(svc, _naver_media_df(), _naver_conv_df())
 
     assert list(daily.columns[:6]) == [
         "date", "impressions", "clicks", "cost",
@@ -411,7 +416,7 @@ def test_naver_conversions_join_only_onto_media_days(svc):
 
 def test_media_without_naver_conversions_gets_zero_float_columns(svc):
     for df_conv in (None, _naver_conv_df()[_naver_conv_df()["캠페인유형"] == "쇼핑검색"]):
-        daily = svc._calc_kpis(_naver_media_df(), df_conv)["네이버SA"]
+        daily = _naver_sa_kpis(svc, _naver_media_df(), df_conv)
         for col in ("purchase", "signup", "apply", "revenue"):
             assert daily[col].dtype == float
             assert list(daily[col]) == [0.0, 0.0]
@@ -443,7 +448,7 @@ def _naver_conv_df_with_apply() -> pd.DataFrame:
 
 def test_naver_apply_conversion_maps_to_apply(svc):
     """네이버 '신청 완료' 전환은 매체+전환·전환만 경로 모두에서 apply 로 간다."""
-    daily = svc._calc_kpis(_naver_media_df(), _naver_conv_df_with_apply())["네이버SA"]
+    daily = _naver_sa_kpis(svc, _naver_media_df(), _naver_conv_df_with_apply())
     assert list(daily["apply"]) == [0, 4]
     assert list(daily["purchase"]) == [3, 0]
 

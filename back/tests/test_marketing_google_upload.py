@@ -17,6 +17,7 @@ from app.repositories import marketing_repo
 from app.repositories.marketing_repo import MarketingRepository
 from app.services.marketing_csv import _read_csv
 from app.services.marketing_service import MarketingService
+from tests.test_marketing_kpi_ratios import _media_days
 
 CAMPAIGN_HEADER = ["일", "캠페인 유형", "캠페인", "광고그룹", "기기", "노출수", "클릭수", "비용(VAT포함)"]
 CONVERSION_HEADER = ["일", "캠페인 유형", "캠페인", "광고그룹", "기기", "전환 액션", "전환", "모든 전환 가치"]
@@ -209,19 +210,19 @@ def test_period_is_read_from_the_conversion_file_alone(conversion_csv):
 def test_conversion_only_upload_claims_no_media_authority(conversion_csv):
     """전환만 올렸으면 노출·클릭·비용은 이번 업로드가 건드릴 값이 아니다."""
     _, repo = _upload([(conversion_csv, "전환데이터.csv")])
-    assert repo.media_authority == {"구글SA": False}
+    assert _media_days(repo.media_authority) == [("구글SA", [])]
     assert repo.conv_authority == {"구글SA": True}
 
 
 def test_campaign_only_upload_claims_no_conversion_authority(campaign_csv):
     _, repo = _upload([(campaign_csv, "캠페인데이터.csv")])
-    assert repo.media_authority == {"구글SA": True}
+    assert _media_days(repo.media_authority) == [("구글SA", ["2026-07-01", "2026-07-02"])]
     assert repo.conv_authority == {"구글SA": False}
 
 
 def test_both_files_claim_both_authorities(campaign_csv, conversion_csv):
     _, repo = _upload([(conversion_csv, "전환데이터.csv"), (campaign_csv, "캠페인데이터.csv")])
-    assert repo.media_authority == {"구글SA": True}
+    assert _media_days(repo.media_authority) == [("구글SA", ["2026-07-01", "2026-07-02"])]
     assert repo.conv_authority == {"구글SA": True}
 
 
@@ -243,8 +244,7 @@ def test_google_conversions_survive_a_naver_only_media_file(conversion_csv):
     assert "구글SA" in result["media_kpis"]
     assert float(result["media_kpis"]["구글SA"]["purchase"].sum()) == 65.30
     # 구글SA 는 전환만 받았으므로 노출·클릭·비용 갱신 권한이 없다
-    assert repo.media_authority["구글SA"] is False
-    assert repo.media_authority["네이버SA"] is True
+    assert dict(_media_days(repo.media_authority)) == {"네이버SA": ["2026-07-01"], "구글SA": []}
 
 
 # ── 총 전환수 소수점 ─────────────────────────────────────────────────────────

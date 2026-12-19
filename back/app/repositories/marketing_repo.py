@@ -261,6 +261,11 @@ def check_duplicate_keys(df: pd.DataFrame) -> None:
     _collapse_duplicate_keys(probe)
 
 
+def _report_date(value) -> date:
+    """KPI 표의 date 값(Timestamp·문자열) → 저장하는 report_date."""
+    return pd.to_datetime(str(value)[:10]).date()
+
+
 def _collapse_duplicate_keys(df: pd.DataFrame) -> pd.DataFrame:
     """같은 (날짜, 매체) 행이 여러 개면 한 행으로 만든다 — DB 는 기업·날짜·매체당 한 행(유일 제약).
 
@@ -426,7 +431,7 @@ class MarketingRepository:
     def save_from_kpis(
         self,
         media_kpis: dict[str, pd.DataFrame],
-        media_authority: dict[str, bool] | None = None,
+        media_authority: dict[str, bool | set] | None = None,
         conv_authority: dict[str, bool] | None = None,
     ) -> tuple[int, dict, str]:
         """media_kpis dict → DB row 변환 후 UPSERT.
@@ -436,6 +441,8 @@ class MarketingRepository:
         올리는 경우(예: 전환 파일만 업로드) 그 그룹은 값이 0으로 계산되는데, 이 정보가
         없으면 UPSERT가 기존 행을 통째로 지우고 0으로 덮어써 이전에 저장된 값을
         잃어버린다. 미지정 시 기존 동작대로 항상 덮어씀(회귀 없음).
+        media_authority 값은 bool(라벨의 모든 행) 또는 날짜 모음(그 날짜 행만 권한이 있다 —
+        MarketingService._build_kpis 가 매체 파일이 다룬 날짜를 넘긴다)이다.
         """
         if not media_kpis:
             return 0, {}, ""
@@ -443,11 +450,13 @@ class MarketingRepository:
         conv_authority = conv_authority or {}
         records = []
         for campaign_type, daily_df in media_kpis.items():
-            has_media = media_authority.get(campaign_type, True)
+            authority = media_authority.get(campaign_type, True)  # bool 또는 날짜 모음
+            media_dates = None if isinstance(authority, bool) else {_report_date(d) for d in authority}
             has_conv = conv_authority.get(campaign_type, True)
             for _, row in daily_df.iterrows():
+                report_date = _report_date(row["date"])
                 records.append({
-                    "report_date": pd.to_datetime(str(row["date"])[:10]).date(),
+                    "report_date": report_date,
                     "campaign_type": campaign_type,
                     "impressions": int(row.get("impressions") or 0),
                     "clicks": int(row.get("clicks") or 0),
@@ -459,7 +468,7 @@ class MarketingRepository:
                     "signup": float(row.get("signup") or 0),
                     "purchase": float(row.get("purchase") or 0),
                     "apply": float(row.get("apply") or 0),
-                    "_has_media": has_media,
+                    "_has_media": authority if media_dates is None else report_date in media_dates,
                     "_has_conv": has_conv,
                 })
         if not records:
