@@ -147,7 +147,7 @@ repositories/  데이터 접근 — 쿼리를 여기에 가둡니다
 models/        SQLAlchemy 모델
 ```
 
-`core/`에는 횡단 관심사가 모여 있습니다 — 설정(`settings.py`), 인증(`security.py`), 기능 플래그(`feature_flags.py`), AI 예산(`ai_budget.py`), 레이트 리밋(`rate_limit.py`), 업로드 제한(`uploads.py`).
+`core/`에는 횡단 관심사가 모여 있습니다 — 설정(`settings.py`), 인증(`security.py`), 기능 플래그(`feature_flags.py`)와 그 기본값·기동 준비(`startup.py`), AI 예산(`ai_budget.py`), 레이트 리밋(`rate_limit.py`), 업로드 제한(`uploads.py`).
 
 라우터는 15개 파일, 엔드포인트는 약 56개입니다.
 
@@ -249,7 +249,7 @@ POST /upload → task_id 즉시 반환
 
 ### 7.7 월간 자동 리포트 크론
 
-[main.py](app/main.py) — `MAIL_ENABLED=true`일 때만 등록됩니다. 매월 `REPORT_CRON_DAY`일 `REPORT_CRON_HOUR`시에 전월/전전월을 자동으로 계산해 7.2의 파이프라인을 그대로 실행합니다. 실행 주체가 사람이 아니므로 AI 사용량 로그의 `user`는 `None`으로 남습니다.
+[jobs.py](app/jobs.py) — `MAIL_ENABLED=true`일 때만 등록됩니다. 매월 `REPORT_CRON_DAY`일 `REPORT_CRON_HOUR`시에 전월/전전월을 자동으로 계산해 7.2의 파이프라인을 그대로 실행합니다. 실행 주체가 사람이 아니므로 AI 사용량 로그의 `user`는 `None`으로 남습니다.
 
 ---
 
@@ -325,7 +325,8 @@ Cloud Build → Artifact Registry → Cloud Run(asia-northeast3) 순서로 나�
 ```
 back/
 ├── app/
-│   ├── main.py            앱 조립 · 기동 순서 · 기능 플래그 기본값 · 스케줄러
+│   ├── main.py            앱 조립 · 미들웨어 · 라우터 등록 · 기동 순서
+│   ├── jobs.py            스케줄러와 정기 작업(월간 리포트 · 만료 정리 · 순위 수집/알림)
 │   ├── routers/           15개 라우터 (marketing · auth · heading · admin 등)
 │   ├── services/
 │   │   ├── llm/           AbstractLLMClient + Claude · Gemini · OpenAI 구현

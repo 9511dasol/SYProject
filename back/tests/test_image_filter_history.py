@@ -26,8 +26,8 @@ from app.models.company_model import Company
 from app.models.image_edit_record_model import ImageEditRecord
 from app.models.system_setting_model import SystemSetting
 from app.models.user_model import User
-from app.repositories.image_edit_record_repo import ImageEditRecordRepository
 from app.routers import image_filter_router
+from app.services.image_edit_retention import purge_expired_edit_images
 from app.services.image_filter_service import EditResult, EditVariant
 
 ME, COLLEAGUE = 1, 2
@@ -315,12 +315,7 @@ def test_purge_clears_images_but_keeps_expired_records(db_session, storage):
     fresh = _seed(db_session, paths=["image-edits/1/1/new.jpg"], days_ago=1)
     storage.objects.update({"image-edits/1/1/old.jpg": _PNG, "image-edits/1/1/new.jpg": _PNG})
 
-    repo = ImageEditRecordRepository(db_session)
-    cutoff = datetime.now(timezone.utc) - timedelta(days=settings.IMAGE_EDIT_RETENTION_DAYS)
-    for record in repo.list_expired(cutoff):
-        for path in record.image_paths:
-            storage.delete_object(path)
-        repo.clear_images(record)
+    cleared = purge_expired_edit_images(db_session, settings.IMAGE_EDIT_RETENTION_DAYS)
 
     db_session.refresh(old)
     db_session.refresh(fresh)
@@ -328,3 +323,4 @@ def test_purge_clears_images_but_keeps_expired_records(db_session, storage):
     assert old.prompt == "배경을 하얗게"                 # 레코드는 남는다
     assert fresh.image_paths == ["image-edits/1/1/new.jpg"]  # 기간 안은 그대로
     assert storage.deleted == ["image-edits/1/1/old.jpg"]
+    assert cleared == 1

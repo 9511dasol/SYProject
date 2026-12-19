@@ -98,7 +98,7 @@ def derived_kpis(
 ) -> DerivedKpis:
     """CTR·CPC·ROAS 공식의 단일 출처.
 
-    대시보드 합계(_df_to_summary)·MoM/YoY 비교(_compare_period)·AI 코멘트
+    대시보드 합계(marketing_report._df_to_summary)·MoM/YoY 비교(marketing_summary._compare_period)·AI 코멘트
     (_query_kpis)가 같은 수치를 말해야 한다. 예전에는 세 곳에 복제돼 있었고
     "공식을 같게 맞춘다"는 주석으로만 유지됐다 — 한쪽만 고치면 화면과 메일
     코멘트의 수치가 갈라진다. 반올림은 표시 책임이라 호출부에 둔다.
@@ -130,7 +130,7 @@ def total_conv_expr():
     합계를 먼저 내고 resolve_total_conv 를 한 번 부르면 안 된다. 한 기간 안에 세부 전환이
     있는 행과 총합만 있는 행(엑셀에서 불러온 매체·날)이 섞이면, 세부 합이 0이 아니게 되는
     순간 총합만 있는 행의 전환이 통째로 빠진다(전환 465건이 155건으로). 당월 리포트는
-    행마다 적용하므로(_db_rows_to_media_kpis) 모든 집계가 이 식으로 같은 기준을 쓴다.
+    행마다 적용하므로(marketing_report.db_rows_to_media_kpis) 모든 집계가 이 식으로 같은 기준을 쓴다.
     """
     breakdown = (
         func.coalesce(MarketingData.signup, 0)

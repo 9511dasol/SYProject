@@ -60,7 +60,7 @@ feature 브랜치에서 마이그레이션을 만들어 **공용 Supabase DB**�
 브랜치를 main에 머지한 뒤에 적용할 것.
 
 ## APScheduler 월간 리포트 (보류)
-- Cloud Run은 트래픽 없으면 인스턴스를 0개로 줄여서 `back/app/main.py`의
+- Cloud Run은 트래픽 없으면 인스턴스를 0개로 줄여서 `back/app/jobs.py`의
   `AsyncIOScheduler` 기반 월간 리포트 발송(매월 1일 9시)이 실행되지 않을 수 있음.
 - 선택 가능한 해결책:
   1. **`--min-instances=1`** 설정 (코드 변경 없음, 항상 인스턴스 1개 유지로 약간의 비용 발생)
@@ -68,7 +68,7 @@ feature 브랜치에서 마이그레이션을 만들어 **공용 Supabase DB**�
      gcloud run services update back-api --region=asia-northeast3 --project=syproject-20260612 --min-instances=1
      ```
   2. **Cloud Scheduler + 보호된 HTTP 엔드포인트** (Cloud Run 권장 방식)
-     - `main.py`의 내부 `AsyncIOScheduler` 제거
+     - `jobs.py`의 내부 `AsyncIOScheduler` 제거
      - 리포트 발송 로직을 호출하는 보호된 엔드포인트 추가 (예: `POST /internal/monthly-report`, 인증 토큰 또는 OIDC 확인)
      - `gcloud scheduler jobs create http`로 매월 1일 9시 호출 작업 생성
 

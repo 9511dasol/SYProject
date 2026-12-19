@@ -9,17 +9,17 @@ from app.schemas.system_setting_schema import FEATURE_FLAG_KEYS
 
 
 def test_startup_defaults_match_the_contract():
-    from app.main import _DEFAULT_FEATURE_FLAGS
+    from app.core.startup import DEFAULT_FEATURE_FLAGS as _DEFAULT_FEATURE_FLAGS
 
     assert set(_DEFAULT_FEATURE_FLAGS) == set(FEATURE_FLAG_KEYS), (
-        "main._DEFAULT_FEATURE_FLAGS 와 system_setting_schema.FeatureFlagKey 가 다릅니다 — "
+        "startup.DEFAULT_FEATURE_FLAGS 와 system_setting_schema.FeatureFlagKey 가 다릅니다 — "
         "플래그를 추가·삭제할 때 두 곳을 함께 고쳐야 합니다."
     )
 
 
 def test_every_flag_has_a_description():
     """설명은 관리자 화면에 그대로 보인다 — 비어 있으면 무엇을 끄는지 알 수 없다."""
-    from app.main import _DEFAULT_FEATURE_FLAGS
+    from app.core.startup import DEFAULT_FEATURE_FLAGS as _DEFAULT_FEATURE_FLAGS
 
     missing = [key for key, (_, desc) in _DEFAULT_FEATURE_FLAGS.items() if not desc.strip()]
     assert missing == [], f"설명이 비어 있는 플래그: {missing}"

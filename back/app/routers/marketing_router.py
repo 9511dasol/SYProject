@@ -1,5 +1,4 @@
 import logging
-import math
 import re
 from contextlib import contextmanager
 from datetime import datetime
@@ -19,13 +18,11 @@ from fastapi import (
 )
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
-from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
 
 from app.core.ai_budget import require_tenant_ai_budget
 from app.core.database import SessionLocal
 from app.core.errors import server_error
-from app.core.feature_flags import CHANGE_FACTOR_FLAG, USUAL_RANGE_FLAG, is_feature_enabled
+from app.core.feature_flags import CHANGE_FACTOR_FLAG, is_feature_enabled
 from app.core.periods import period_label, previous_month
 from app.core.security import get_current_user
 from app.core.settings import settings
@@ -37,20 +34,12 @@ from app.core.uploads import (
     read_data_upload,
     read_data_uploads,
 )
-from app.models.marketing_model import derived_kpis, month_bounds, resolve_total_conv
 from app.repositories import marketing_repo
 from app.repositories.marketing_repo import MarketingRepository
 from app.schemas.excel_report_schema import ExcelPeriodListResponse, ExcelReportBundle
 from app.schemas.marketing_schema import (
-    ComparePeriod,
-    Decomposition,
-    MediaDailyRow,
-    MediaSummary,
-    MetricUsualRange,
     ReportResponse,
-    RowDiff,
     RowUpsertBody,
-    SeasonalOut,
     TaskStatus,
     TaskStatusResponse,
     UploadTaskResponse,
@@ -64,17 +53,9 @@ from app.services.excel_service import ExcelService, resolve_period
 from app.services.report_formats import detect as detect_report_format
 from app.services.llm import build_llm
 from app.services.mail import MailSendError, build_mail_sender, mail_config_error
+from app.services.marketing_report import build_report, db_rows_to_media_kpis
 from app.services.marketing_service import FileEntry, MarketingService
-from app.services.insight.wording import base_month_text
-from app.services.usual_range_service import (
-    account_data_end,
-    partial_months,
-    base_month_spans,
-    query_daily_totals,
-    query_revenue_not_collected_months,
-    seasonal_adjustments,
-    usual_ranges,
-)
+from app.services.marketing_summary import build_summary
 
 logger = logging.getLogger(__name__)
 
@@ -123,109 +104,6 @@ def _repo_tx(company_id: int):
         raise
     finally:
         db.close()
-
-
-def _safe(v) -> float:
-    if v is None:
-        return 0.0
-    f = float(v)
-    return 0.0 if (math.isnan(f) or math.isinf(f)) else f
-
-
-def _df_to_summary(label: str, df: pd.DataFrame) -> MediaSummary:
-    imp = _safe(df["impressions"].sum())
-    clk = _safe(df["clicks"].sum())
-    cost = _safe(df["cost"].sum())
-    revenue = _safe(df["revenue"].sum())
-    kpis = derived_kpis(impressions=imp, clicks=clk, cost=cost, revenue=revenue)
-    return MediaSummary(
-        label=label,
-        impressions=imp,
-        clicks=clk,
-        cost=cost,
-        ctr=kpis.ctr,
-        cpc=kpis.cpc,
-        total_conv=_safe(df["total_conv"].sum()),
-        signup=_safe(df["signup"].sum()),
-        purchase=_safe(df["purchase"].sum()),
-        revenue=revenue,
-        apply=_safe(df["apply"].sum()) if "apply" in df.columns else 0.0,
-        roas=kpis.roas,
-    )
-
-
-def _df_to_daily(df: pd.DataFrame) -> list[MediaDailyRow]:
-    rows = []
-    for _, r in df.iterrows():
-        rows.append(MediaDailyRow(
-            date=str(r["date"])[:10],
-            impressions=_safe(r.get("impressions")),
-            clicks=_safe(r.get("clicks")),
-            cost=_safe(r.get("cost")),
-            ctr=_safe(r.get("ctr")),
-            cpc=_safe(r.get("cpc")),
-            total_conv=_safe(r.get("total_conv")),
-            conv_rate=_safe(r.get("conv_rate")),
-            conv_cost=_safe(r.get("conv_cost")),
-            signup=_safe(r.get("signup")),
-            purchase=_safe(r.get("purchase")),
-            revenue=_safe(r.get("revenue")),
-            apply=_safe(r.get("apply")),
-            roas=_safe(r.get("roas")),
-        ))
-    return rows
-
-
-def _enrich_daily_df(daily: pd.DataFrame) -> pd.DataFrame:
-    daily = daily.copy()
-    imp = daily["impressions"].replace(0, float("nan"))
-    clk = daily["clicks"].replace(0, float("nan"))
-    tc = daily["total_conv"].replace(0, float("nan"))
-    cst = daily["cost"].replace(0, float("nan"))
-    for col in ("signup", "purchase", "apply"):
-        if col not in daily.columns:
-            daily[col] = 0.0
-    daily["ctr"] = (daily["clicks"] / imp).fillna(0)
-    daily["cpc"] = (daily["cost"] / clk).fillna(0)
-    daily["conv_rate"] = (daily["total_conv"] / clk).fillna(0)
-    daily["conv_cost"] = (daily["cost"] / tc).fillna(0)
-    daily["roas"] = (daily["revenue"] / cst).fillna(0)
-    daily["date"] = daily["date"].astype(str).str[:10]
-    return daily
-
-
-def _db_rows_to_media_kpis(rows: list) -> dict[str, pd.DataFrame]:
-    if not rows:
-        return {}
-
-    records = [
-        {
-            "date": r.report_date,
-            "campaign_type": r.campaign_type,
-            "impressions": r.impressions or 0,
-            "clicks": r.clicks or 0,
-            "cost": float(r.cost or 0),
-            "total_conv": resolve_total_conv(
-                r.conversions,
-                getattr(r, "signup", 0),
-                getattr(r, "purchase", 0),
-                getattr(r, "apply", 0),
-            ),
-            "revenue": float(r.conversion_revenue or 0),
-            "signup": float(getattr(r, "signup", 0) or 0),
-            "purchase": float(getattr(r, "purchase", 0) or 0),
-            "apply": float(getattr(r, "apply", 0) or 0),
-        }
-        for r in rows
-    ]
-    df = pd.DataFrame(records)
-    media_kpis: dict[str, pd.DataFrame] = {}
-    for label, grp in df.groupby("campaign_type"):
-        daily = grp.groupby("date", as_index=False)[
-            ["impressions", "clicks", "cost", "total_conv", "revenue", "signup", "purchase", "apply"]
-        ].sum()
-        media_kpis[label] = _enrich_daily_df(daily)
-    return media_kpis
 
 
 def _periods_in_df(df: pd.DataFrame) -> list[tuple[int, int]]:
@@ -291,76 +169,6 @@ def _save_period_comments(comments: dict[tuple[int, int], str], company_id: int)
         for (year, month), text in filled.items():
             repo.upsert_period_meta(year, month, comment=text)
     return len(filled)
-
-
-def _empty_report(period: str) -> ReportResponse:
-    empty = MediaSummary(
-        label="TOTAL",
-        impressions=0,
-        clicks=0,
-        cost=0,
-        ctr=0,
-        cpc=0,
-        total_conv=0,
-        signup=0,
-        purchase=0,
-        revenue=0,
-        apply=0,
-        roas=0,
-    )
-    return ReportResponse(period=period, total=empty, by_media=[], daily={})
-
-
-def _compare_period(repo: MarketingRepository, year: int, month: int) -> ComparePeriod | None:
-    """MoM·YoY 비교 블록 — 해당 연월 합계를 MediaSummary 모양으로. 데이터가 없으면 None.
-
-    파생지표(CTR·CPC·ROAS)는 derived_kpis 단일 출처를 쓴다 — 전환수도
-    get_period_totals 가 resolve_total_conv 를 거치므로 당월 리포트와 기준이 일치한다.
-    """
-    t = repo.get_period_totals(year, month)
-    if t is None:
-        return None
-    imp, clk, cost = t["impressions"], t["clicks"], t["cost"]
-    kpis = derived_kpis(impressions=imp, clicks=clk, cost=cost, revenue=t["revenue"])
-    total = MediaSummary(
-        label=period_label(year, month),
-        impressions=imp,
-        clicks=clk,
-        cost=cost,
-        ctr=kpis.ctr,
-        cpc=kpis.cpc,
-        total_conv=t["conversions"],
-        signup=t["signup"],
-        purchase=t["purchase"],
-        revenue=t["revenue"],
-        apply=t["apply"],
-        roas=kpis.roas,
-    )
-    return ComparePeriod(year=year, month=month, label=period_label(year, month), total=total)
-
-
-def _build_report(
-    media_kpis: dict[str, pd.DataFrame],
-    period: str,
-    diff: dict | None = None,
-    undo_id: str = "",
-) -> ReportResponse:
-    if not media_kpis:
-        return _empty_report(period)
-
-    by_media = [_df_to_summary(label, df) for label, df in media_kpis.items()]
-
-    all_df = pd.concat(list(media_kpis.values()), ignore_index=True)
-    total_df = all_df.groupby("date", as_index=False).sum(numeric_only=True)
-    total = _df_to_summary("TOTAL", total_df)
-
-    daily = {label: _df_to_daily(df) for label, df in media_kpis.items()}
-
-    row_diff = {
-        ct: RowDiff(added=v.get("added", []), updated=v.get("updated", []))
-        for ct, v in (diff or {}).items()
-    }
-    return ReportResponse(period=period, total=total, by_media=by_media, daily=daily, diff=row_diff, undo_id=undo_id)
 
 
 def _run_analysis(task_id: str, files: list[FileEntry], company_id: int) -> None:
@@ -533,7 +341,7 @@ def _run_export_task(
         if _stop_if_cancelled(task_id):
             return
         task_store.update_task(task_id, status="processing", progress=15)
-        media_kpis = _db_rows_to_media_kpis(rows)
+        media_kpis = db_rows_to_media_kpis(rows)
 
         if _stop_if_cancelled(task_id):
             return
@@ -942,7 +750,7 @@ def export_db_excel(
     with _repo(ctx.company_id) as repo:
         rows = repo.get_rows_by_period(year, month)
 
-    media_kpis = _db_rows_to_media_kpis(rows)
+    media_kpis = db_rows_to_media_kpis(rows)
     period = period_label(year, month)
 
     if not media_kpis:
@@ -968,127 +776,13 @@ def get_summary(
     """특정 연월 DB 데이터를 preview 리포트와 동일한 형태로 반환"""
     db = SessionLocal()
     try:
-        repo = MarketingRepository(db, ctx.company_id)
-        rows = repo.get_rows_by_period(year, month)
-        report = _build_report(_db_rows_to_media_kpis(rows), period_label(year, month))
-        report_dict = report.model_dump()
-        report_dict['comment'], report_dict['comment_updated_at'] = repo.get_comment_meta(year, month)
-
-        # 기간 비교 블록 — 전월(MoM)·전년동월(YoY). 해당 달 데이터가 없으면 None 그대로.
-        mom_year, mom_month = previous_month(year, month)
-        analysis = AnalysisService(
-            db, ctx.company_id, breakdown_enabled=is_feature_enabled(db, CHANGE_FACTOR_FLAG)
-        )
-        for key, (cy, cm) in (("compare_mom", (mom_year, mom_month)), ("compare_yoy", (year - 1, month))):
-            block = _compare_period(repo, cy, cm)
-            if block is not None:
-                # 기여도 분해 — '평소 매출 매체' 목록(analysis.usual_revenue_media, 리포트 달까지)으로
-                # 매출 미수집 달을 가린다(A9). 계산은 코멘트·메일과 같은 함수 한 곳.
-                # 분석은 부가 정보라 실패해도 비교 블록·대시보드는 그대로 낸다(_isolated_analysis).
-                with _isolated_analysis(db, "기여도 분해", ctx.company_id):
-                    breakdown = analysis.breakdown(year, month, cy, cm)
-                    if breakdown is not None:
-                        block.decomposition = Decomposition.from_breakdown(breakdown)
-            report_dict[key] = block
-
-        # 평소 범위·계절 보정(기능 B) — 계정 전체만. 일별 이력 한 번 읽어 둘 다 계산한다.
-        if is_feature_enabled(db, USUAL_RANGE_FLAG) and rows:
-            with _isolated_analysis(db, "평소 범위·계절 보정", ctx.company_id) as failed:
-                _attach_usual_range(
-                    db, ctx.company_id, year, month, mom_year, mom_month, report_dict
-                )
-            if failed:
-                report_dict["usual_range"] = []
-                if report_dict["compare_mom"] is not None:
-                    report_dict["compare_mom"].seasonal = []
-        return ReportResponse(**report_dict)
+        return build_summary(db, ctx.company_id, year, month)
     except HTTPException:
         raise
     except Exception as exc:
         raise server_error("리포트를 집계하지 못했습니다. 잠시 후 다시 시도해 주세요.", exc)
     finally:
         db.close()
-
-
-class _AnalysisFailure:
-    """_isolated_analysis 가 돌려주는 표시 — 블록 안에서 예외가 났으면 참."""
-
-    def __init__(self) -> None:
-        self.failed = False
-
-    def __bool__(self) -> bool:
-        return self.failed
-
-
-@contextmanager
-def _isolated_analysis(db: Session, what: str, company_id: int):
-    """분석(기능 A·B)은 대시보드의 부가 정보다 — 실패해도 KPI·기간 비교는 그대로 낸다.
-
-    예외는 로그로만 남기고 삼킨다. DB 오류였으면 세션을 되돌린다 — PostgreSQL 은 오류 난
-    트랜잭션의 다음 쿼리를 모두 거부해서, 그대로 두면 뒤따르는 조회까지 실패한다(이 경로는
-    읽기만 하므로 되돌려도 잃는 것이 없다).
-    """
-    outcome = _AnalysisFailure()
-    try:
-        yield outcome
-    except Exception as exc:
-        outcome.failed = True
-        logger.exception("%s 계산 실패 — 그 부분만 빼고 응답합니다 (company=%s)", what, company_id)
-        if isinstance(exc, SQLAlchemyError):
-            db.rollback()
-
-
-def _attach_usual_range(
-    db: Session, company_id: int, year: int, month: int, mom_year: int, mom_month: int, report_dict: dict
-) -> None:
-    """평소 범위(usual_range)와 전월 비교의 계절 보정(compare_mom.seasonal)을 report_dict 에 채운다."""
-    month_end = month_bounds(year, month)[1]
-    # 계정 합계를 믿을 수 있는 마지막 날 — 늦게 올라온 매체 앞에서 자르고, 지난달이
-    # "진행 중인 달"인지도 이 날로 가린다
-    data_end = account_data_end(db, company_id)
-    daily = query_daily_totals(db, company_id, month_end, data_end=data_end)
-    # 매출 미수집 달(B10) — ROAS 판정과 매출 계절 보정이 같이 쓴다
-    not_collected = query_revenue_not_collected_months(db, company_id, month_end)
-    report_dict["usual_range"] = [
-        MetricUsualRange.from_range(r)
-        for r in usual_ranges(daily, year, month, revenue_not_collected=not_collected)
-    ]
-    if report_dict["compare_mom"] is not None:
-        report_dict["compare_mom"].seasonal = [
-            SeasonalOut.from_adjustment(metric, s)
-            for metric, s in seasonal_adjustments(
-                daily,
-                (year, month),
-                (mom_year, mom_month),
-                # 매출 미수집 달은 매출 표본에서 뺀다 (B10)
-                revenue_not_collected=not_collected,
-                data_end=data_end,
-            ).items()
-        ]
-
-    # 비교 기준 달 자체가 평소 범위 밖이었는지(A12) — "매출이 왜 변했나" 카드 첫 줄 안내.
-    # 안내 한 줄이라 실패해도 평소 범위·계절 보정은 그대로 둔다(따로 격리).
-    in_progress = (year, month) in partial_months(daily, data_end)
-    for key, base in (("compare_mom", (mom_year, mom_month)), ("compare_yoy", (year - 1, month))):
-        block = report_dict[key]
-        d = block.decomposition if block is not None else None
-        if d is None:
-            continue
-        with _isolated_analysis(db, "비교 기준 달 평소 범위", company_id):
-            spans = base_month_spans(
-                daily,
-                d.target,
-                *base,
-                # 기준 달 말까지의 기록으로 판정 — 그 달 리포트의 매출 배지와 같은 판정
-                revenue_not_collected=query_revenue_not_collected_months(
-                    db, company_id, month_bounds(*base)[1]
-                ),
-            )
-            if spans:
-                metric = "revenue" if d.target == "revenue" else "total_conv"
-                d.base_note = base_month_text(
-                    metric, block.label, spans, d.change, in_progress=in_progress
-                )
 
 
 def _resolve_comment(
@@ -1244,7 +938,7 @@ async def preview_report(
     # 파싱·집계·DB 쓰기는 전부 블로킹이라 이벤트 루프 밖에서 돌린다.
     result = await run_in_threadpool(_analyze)
 
-    return _build_report(result["media_kpis"], result["period"], result.get("diff"), result.get("undo_id", ""))
+    return build_report(result["media_kpis"], result["period"], result.get("diff"), result.get("undo_id", ""))
 
 
 @router.post("/undo/{undo_id}")

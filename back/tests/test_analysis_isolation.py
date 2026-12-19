@@ -22,7 +22,7 @@ from app.models.marketing_model import MarketingData, MarketingPeriodMeta
 from app.models.system_setting_model import SystemSetting
 from app.models.user_model import User
 from app.routers import marketing_router
-from app.services import analysis_service
+from app.services import analysis_service, marketing_summary
 from app.services.analysis_service import (
     AnalysisService,
     MediaKPI,
@@ -118,7 +118,7 @@ def test_summary_survives_decomposition_shaping_failure(
 ):
     """분해 결과를 응답 모양으로 바꾸다 실패해도 그 블록만 분해 없이 나간다."""
     _seed(session_factory)
-    monkeypatch.setattr(marketing_router.Decomposition, "from_breakdown", _boom)
+    monkeypatch.setattr(marketing_summary.Decomposition, "from_breakdown", _boom)
 
     mom = _summary(client)["compare_mom"]
     assert mom is not None and mom["decomposition"] is None
@@ -141,7 +141,7 @@ def test_summary_survives_usual_range_failure(
     before = _summary(client)
     assert before["usual_range"] and before["compare_mom"]["seasonal"] is not None
 
-    monkeypatch.setattr(marketing_router, "seasonal_adjustments", _boom)
+    monkeypatch.setattr(marketing_summary, "seasonal_adjustments", _boom)
     body = _summary(client)
 
     # 평소 범위는 계산까지 끝났어도 같이 비운다 — 반쪽짜리 기능 B 를 보여 주지 않는다
@@ -163,7 +163,7 @@ def test_db_error_in_analysis_rolls_back_and_keeps_going(
         db.rollback = lambda: (rolled_back.append(True), orig())[1]
         raise OperationalError("SELECT 1", {}, Exception("connection reset"))
 
-    monkeypatch.setattr(marketing_router, "account_data_end", db_error)
+    monkeypatch.setattr(marketing_summary, "account_data_end", db_error)
     body = _summary(client)
 
     assert rolled_back
@@ -180,7 +180,7 @@ def test_summary_error_detail_does_not_leak_exception_text(
     def leak(*_a, **_k):
         raise RuntimeError("password=secret")
 
-    monkeypatch.setattr(marketing_router, "_build_report", leak)
+    monkeypatch.setattr(marketing_summary, "build_report", leak)
     res = client.get("/api/marketing/summary", params={"year": 2026, "month": 10})
     assert res.status_code == 500
     assert "secret" not in res.text
