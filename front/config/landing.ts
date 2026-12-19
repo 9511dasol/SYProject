@@ -25,15 +25,6 @@ export const LEAD_FORM_UTM_ENTRY = process.env.NEXT_PUBLIC_LEAD_FORM_UTM_ENTRY ?
 export const LEAD_CONTACT_EMAIL = process.env.NEXT_PUBLIC_LEAD_CONTACT_EMAIL ?? '';
 
 /**
- * 링크 미리보기(og:image)에 쓸 절대 주소의 뿌리.
- *
- * Next 는 `metadataBase` 없이 상대 경로 og:image 를 쓰면 **빌드를 실패시킨다.**
- * 배포 도메인이 정해지면 `NEXT_PUBLIC_SITE_URL` 을 채운다. 로컬 기본값으로는
- * 미리보기 썸네일이 안 뜨지만 빌드는 통과한다.
- */
-export const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? 'http://localhost:3000';
-
-/**
  * 구글 폼에 실어 보낼 쿼리 파라미터. Meta 광고의 "URL 매개변수" 칸과 이름을 맞춘다.
  * 여기 없는 파라미터는 버린다 — 임의의 쿼리스트링을 그대로 폼에 넣지 않기 위해서다.
  */

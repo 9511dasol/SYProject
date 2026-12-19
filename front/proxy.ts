@@ -45,6 +45,11 @@ export const proxy = auth((req) => {
   }
 });
 
+// 확장자 없는 메타데이터 이미지 라우트(app/opengraph-image.tsx · app/apple-icon.tsx)도 뺀다.
+// 이 둘이 걸리면 로그인 안 한 크롤러(카카오 · 페이스북 · X)가 이미지 대신 '/' 로
+// 리다이렉트를 받아 링크 미리보기 썸네일이 비어 버린다.
 export const config = {
-  matcher: ['/((?!api|_next/static|_next/image|.*\\.(?:png|svg|jpg|jpeg|gif|webp|ico)$).*)'],
+  matcher: [
+    '/((?!api|_next/static|_next/image|opengraph-image|twitter-image|apple-icon|.*\\.(?:png|svg|jpg|jpeg|gif|webp|ico)$).*)',
+  ],
 };

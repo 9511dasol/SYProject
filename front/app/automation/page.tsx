@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from 'next';
 import AutomationHeader from '@/components/automation/AutomationHeader';
 import HeroVisual from '@/components/automation/HeroVisual';
 import LeadForm from '@/components/automation/LeadForm';
-import { SITE_URL } from '@/config/landing';
+import { SHARED_OPEN_GRAPH } from '@/config/site';
 
 /**
  * 맞춤형 업무 자동화 개발 상담 랜딩.
@@ -23,15 +23,23 @@ export const metadata: Metadata = {
   title: { absolute: '반나절 걸리던 리포트, 이제 검토만 하세요' },
   description:
     '매체별 광고 데이터 수집부터 집계, 리포트 코멘트까지. 업무 요구사항에 맞춘 맞춤형 자동화를 개발합니다.',
-  // 상대 경로 og:image 는 metadataBase 없이는 빌드가 깨진다.
-  metadataBase: new URL(SITE_URL),
+  // 공개 광고 랜딩 — 레이아웃의 기본 noindex 를 여기서 푼다.
+  robots: { index: true, follow: true },
+  // 상대 경로 og:image 의 절대 주소는 루트 레이아웃의 metadataBase 가 만든다.
+  // openGraph 를 직접 쓰면 레이아웃 값이 통째로 사라지므로 공통값을 펼쳐 둔다.
   openGraph: {
-    type: 'website',
-    locale: 'ko_KR',
+    ...SHARED_OPEN_GRAPH,
     title: '반나절 걸리던 리포트, 이제 검토만 하세요',
     description:
       '반복 업무는 자동화하고, 담당자는 검토에 집중하세요. 업무 요구사항에 맞춘 맞춤형 자동화 개발.',
-    images: [{ url: '/automation-og.png', width: 1733, height: 907 }],
+    images: [
+      {
+        url: '/automation-og.jpg',
+        width: 1200,
+        height: 628,
+        alt: '반나절 걸리던 리포트, 이제 검토만 하세요 — 맞춤형 업무 자동화 상담',
+      },
+    ],
   },
 };
 

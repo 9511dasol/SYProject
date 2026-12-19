@@ -8,6 +8,7 @@ import FeatureFlagProvider from '@/components/providers/FeatureFlagProvider';
 import QueryProvider from '@/components/providers/QueryProvider';
 import ThemeProvider from '@/components/providers/ThemeProvider';
 import ToastProvider from '@/components/providers/ToastProvider';
+import { SHARED_OPEN_GRAPH, SITE_DESCRIPTION, SITE_NAME, SITE_URL } from '@/config/site';
 
 const geistSans = Geist({
   variable: '--font-geist-sans',
@@ -20,11 +21,21 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
+  // 상대 경로 og:image 를 절대 주소로 바꿀 뿌리. 결정 순서는 config/site.ts 참고.
+  metadataBase: SITE_URL,
+  applicationName: SITE_NAME,
   title: {
-    default: '마케팅 AI 분석기',
-    template: '%s | 마케팅 AI',
+    default: `${SITE_NAME} 분석기`,
+    template: `%s | ${SITE_NAME}`,
   },
-  description: '매체·전환 데이터 분석, 이미지 정제, 헤딩 문구 추천까지 한곳에서',
+  description: SITE_DESCRIPTION,
+  // og:title · og:description 은 적지 않는다 — 비워 두면 Next 가 각 페이지의
+  // title · description 으로 채운다. 이미지는 같은 폴더의 opengraph-image.tsx 가 넣는다.
+  openGraph: { ...SHARED_OPEN_GRAPH },
+  twitter: { card: 'summary_large_image' },
+  // 로그인해야 쓰는 화면이 대부분이라 검색 노출은 기본으로 막고,
+  // 공개 페이지(`/`, `/automation`)만 자기 metadata 에서 다시 연다.
+  robots: { index: false, follow: false },
 };
 
 export default function RootLayout({

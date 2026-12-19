@@ -12,7 +12,8 @@ Meta 유료 광고 트래픽을 받는 판매 페이지. `/` 의 제품 소개 �
 | `front/components/automation/HeroVisual.tsx` | 히어로 일러스트 (인라인 SVG) |
 | `front/components/automation/LeadForm.tsx` | 구글 폼 임베드 + UTM 전달 |
 | `front/config/landing.ts` | 환경변수 · 추적 파라미터 정의 |
-| `front/public/automation-og.png` | 링크 미리보기 썸네일 (1733×907) |
+| `front/config/site.ts` | 사이트 이름 · 절대 주소(`metadataBase`) · 공통 openGraph |
+| `front/public/automation-og.jpg` | 링크 미리보기 썸네일 (1200×628, 약 180KB) |
 
 경로 등록 두 곳을 같이 봐야 한다.
 
@@ -37,15 +38,16 @@ Meta 유료 광고 트래픽을 받는 판매 페이지. `/` 의 제품 소개 �
 `front/config/landing.ts` 의 JSDoc 에 있다.
 
 ```
-NEXT_PUBLIC_SITE_URL=https://실제도메인
+NEXT_PUBLIC_SITE_URL=https://실제도메인   # 선택 — 커스텀 도메인을 붙일 때만
 NEXT_PUBLIC_LEAD_FORM_URL=
 NEXT_PUBLIC_LEAD_FORM_UTM_ENTRY=
 NEXT_PUBLIC_LEAD_CONTACT_EMAIL=
 ```
 
-`NEXT_PUBLIC_SITE_URL` 을 비우면 `og:image` 가 `localhost` 로 잡혀 **페이스북·카카오
-링크 미리보기에 썸네일이 안 뜬다.** 넷 다 빌드 타임에 번들로 박히므로 값을 바꾸면
-다시 배포해야 한다.
+`NEXT_PUBLIC_SITE_URL` 을 비우면 Vercel 이 넣어 주는 운영 도메인
+(`VERCEL_PROJECT_PRODUCTION_URL`)으로 og:image 절대 주소를 만든다. 예전처럼
+`localhost` 로 떨어지지 않으므로 Vercel 기본 도메인을 쓰는 동안은 비워 둬도 된다.
+값은 모두 빌드 타임에 번들로 박히므로 바꾸면 다시 배포해야 한다.
 
 ### 2. 구글 폼 만들기
 
