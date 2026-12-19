@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueries, useQueryClient } from '@tanstack/react-query';
 import UploadPanel from '@/components/marketing/UploadPanel';
+import { hashCsvContents } from '@/components/marketing/upload/fileKind';
 import ReportDashboard, { type ImportedReport, type PendingLoad } from '@/components/marketing/ReportDashboard';
 import Modal from '@/components/ui/Modal';
 import { useToast } from '@/components/providers/ToastProvider';
@@ -286,7 +287,15 @@ export default function DashboardClient() {
     saveActiveTab(id);
   }, []);
 
+  /*
+    카드에 떨군 파일은 내용 지문(해시)을 계산한 뒤에 모달을 여는데, 그사이 버튼으로 열거나
+    또 떨구면 먼저 끝난 쪽이 모달을 열고 나중 결과는 이미 정해진 초기값에 닿지 못해 말없이
+    사라진다. 여는 시도마다 번호를 매겨, 마지막 시도가 아닌 결과는 버린다.
+  */
+  const openSeq = useRef(0);
+
   const openUpload = useCallback(() => {
+    openSeq.current += 1;
     setDroppedFiles([]);
     setUploadOpen(true);
   }, []);
@@ -299,7 +308,12 @@ export default function DashboardClient() {
   // 카드에 떨군 파일로 모달을 연다. 드롭 처리(기본 동작 차단·드래그 상태·빈 드롭
   // 무시)는 공용 훅이 맡는다 — 예전에는 파일이 아닌 것(선택한 텍스트·링크)을 떨궈도
   // 빈 업로드 모달이 열렸다.
-  const handleCardFiles = useCallback((files: File[]) => {
+  const handleCardFiles = useCallback(async (files: File[]) => {
+    // 업로드 패널이 같은 내용의 CSV 를 첫 화면부터 거를 수 있도록 내용 지문을 먼저 계산한다
+    // (수십 MB 도 0.1초 남짓이라 그동안 따로 표시하지 않는다)
+    const seq = ++openSeq.current;
+    await hashCsvContents(files);
+    if (seq !== openSeq.current) return;
     setDroppedFiles(files);
     setUploadOpen(true);
   }, []);

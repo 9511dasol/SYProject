@@ -33,6 +33,7 @@ from app.core.uploads import (
     check_content_length,
     read_data_upload,
     read_data_uploads,
+    reject_duplicate_contents,
 )
 from app.repositories import marketing_repo
 from app.repositories.marketing_repo import MarketingRepository
@@ -885,6 +886,7 @@ async def upload_files(
 ) -> UploadTaskResponse:
     check_content_length(request)
     file_data: list[FileEntry] = await read_data_uploads(files, allowed_extensions=CSV_EXTENSIONS)
+    reject_duplicate_contents(file_data)
 
     task_id = await run_in_threadpool(
         task_store.create_task,
@@ -927,6 +929,7 @@ async def preview_report(
     """CSV → DB 저장 + KPI 계산 후 JSON 리포트 반환"""
     check_content_length(request)
     file_data: list[FileEntry] = await read_data_uploads(files, allowed_extensions=CSV_EXTENSIONS)
+    reject_duplicate_contents(file_data)
 
     def _analyze() -> dict:
         with _repo(ctx.company_id) as repo:
@@ -1145,6 +1148,7 @@ async def export_excel(
     """CSV → Excel 템플릿 채운 뒤 다운로드"""
     check_content_length(request)
     file_data: list[FileEntry] = await read_data_uploads(files, allowed_extensions=CSV_EXTENSIONS)
+    reject_duplicate_contents(file_data)
 
     def _build() -> tuple[bytes, str]:
         with _repo(ctx.company_id) as repo:

@@ -1,10 +1,15 @@
 'use client';
 
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import Alert from '@/components/ui/Alert';
 import CsvUploadFlow from '@/components/marketing/upload/CsvUploadFlow';
 import ExcelUploadFlow from '@/components/marketing/upload/ExcelUploadFlow';
-import { type Selection, kindOf, selectFiles } from '@/components/marketing/upload/fileKind';
+import {
+  type Selection,
+  hashCsvContents,
+  kindOf,
+  selectFiles,
+} from '@/components/marketing/upload/fileKind';
 import { FileRow, Steps, UploadDropZone } from '@/components/marketing/upload/UploadPieces';
 
 interface UploadPanelProps {
@@ -12,7 +17,11 @@ interface UploadPanelProps {
   onError?: (message: string) => void;
   /** 엑셀 리포트를 대시보드 탭으로 여는 경로 (DashboardClient 가 백그라운드로 처리) */
   onRequestLoad?: (file: File, fileName: string) => void;
-  /** 홈 카드에 파일을 떨궈 열렸을 때 미리 채워지는 파일 */
+  /**
+   * 홈 카드에 파일을 떨궈 열렸을 때 미리 채워지는 파일.
+   * CSV 중복을 거르려면 넘기기 전에 hashCsvContents 를 거쳐야 한다 — 초기값은 동기로
+   * 정해야 해서 패널 안에서는 해시를 기다릴 수 없다.
+   */
   initialFiles?: File[];
 }
 
@@ -44,10 +53,17 @@ export default function UploadPanel({
 
   const reset = useCallback(() => setSelection({ files: [], error: null }), []);
 
-  const handleFiles = useCallback(
-    (incoming: File[]) => setSelection((cur) => selectFiles(cur.files, incoming)),
-    [],
-  );
+  /*
+    CSV 는 내용으로 중복을 거르므로, 상태에 넣기 전에 내용 지문(해시)부터 계산한다.
+    해시는 비동기라 빠르게 두 번 넣으면 늦게 넣은 쪽이 먼저 끝날 수 있다 — 줄을 세워
+    넣은 순서대로 반영한다. hashCsvContents 는 던지지 않으므로 줄이 끊기지 않는다.
+  */
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  const handleFiles = useCallback((incoming: File[]) => {
+    queue.current = queue.current
+      .then(() => hashCsvContents(incoming))
+      .then(() => setSelection((cur) => selectFiles(cur.files, incoming)));
+  }, []);
 
   const removeFile = useCallback(
     (index: number) =>

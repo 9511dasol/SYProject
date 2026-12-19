@@ -115,3 +115,26 @@ async def read_data_uploads(
         entries.append((content, file.filename or ""))
 
     return entries
+
+
+def reject_duplicate_contents(entries: list[tuple[bytes, str]]) -> None:
+    """내용(바이트)이 똑같은 파일이 두 번 들어 있으면 400 — 파싱·저장 전에 막는다.
+
+    같은 매체 CSV 를 'report.csv'·'report (1).csv' 처럼 이름만 바꿔 두 번 올리면
+    매체 수치(노출·클릭·비용)는 두 파일을 더해 두 배가 되는데, 전환 파일은 행 단위로
+    중복을 지워 한 번만 잡힌다 — ROAS 가 반으로 보인다. 화면(fileKind.ts)도 같은 파일을
+    빼지만, 그 검사를 거치지 않은 요청을 위해 서버에서도 거른다.
+
+    바이트 비교라 내려받을 때마다 머리글(내보낸 시각 등)이 달라지는 리포트는 못 알아본다.
+    """
+    first_name_by_content: dict[bytes, str] = {}
+    for content, filename in entries:
+        if content in first_name_by_content:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"같은 내용의 파일이 두 번 들어 있습니다: "
+                    f"{first_name_by_content[content]}, {filename} — 하나만 올려 주세요."
+                ),
+            )
+        first_name_by_content[content] = filename

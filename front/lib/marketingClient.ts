@@ -1,5 +1,6 @@
 import { isAxiosError } from 'axios';
 import { browserApi as api } from '@/lib/api/browserApi';
+import { messageFromBody } from '@/lib/api/responseError';
 import { viewCompanyHeaders } from '@/lib/viewCompany';
 import type {
   ExcelPeriodSummary,
@@ -46,7 +47,12 @@ export async function exportToExcel(files: File[]): Promise<Blob> {
     });
     return response.data as Blob;
   } catch (err) {
-    throw new Error(extractError(err, `엑셀 생성 실패: ${(err as Error).message}`));
+    const fallback = extractError(err, `엑셀 생성 실패: ${(err as Error).message}`);
+    // responseType 이 blob 이라 실패 응답 본문(400 의 detail 등)도 Blob 으로 온다 —
+    // 읽어 보지 않으면 서버가 준 사유 대신 "status code 400" 만 보인다.
+    const data = isAxiosError(err) ? err.response?.data : undefined;
+    const body = data instanceof Blob ? await data.text().then(JSON.parse).catch(() => null) : null;
+    throw new Error(messageFromBody(body, fallback));
   }
 }
 

@@ -1,3 +1,4 @@
+import { contentKeyOf } from '@/components/marketing/upload/fileKind';
 import { messageFromBody } from './responseError';
 
 /**
@@ -48,7 +49,10 @@ async function ensureOk(res: Response, fallback: string): Promise<void> {
 const uploadedIds = new Map<string, Promise<string>>();
 
 function fileKey(file: File): string {
-  return [file.name, file.size, file.lastModified, file.type].join('|');
+  // CSV 는 내용 지문이 있으면 키에 넣는다 — 이름·크기·수정 시각까지 같은 다른 CSV 둘
+  // (압축 파일 두 개에서 꺼낸 report.csv 등)이 한 업로드 id 를 나눠 쓰면, 서버가 같은
+  // 바이트를 두 번 받아 "같은 내용의 파일" 400 으로 잘못 막는다.
+  return [file.name, file.size, file.lastModified, file.type, contentKeyOf(file) ?? ''].join('|');
 }
 
 async function stillAvailable(uploadId: string, signal?: AbortSignal | null): Promise<boolean> {
