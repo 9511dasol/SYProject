@@ -3,16 +3,20 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
+import {
+  COMPANY_CARD_CLASS as CARD,
+  CompanyCards,
+  LoadingRow as Loading,
+  ViewNotice,
+  useDevCompanies,
+} from '@/components/dev/CompanyView';
 import DbDashboard from '@/components/marketing/DbDashboard';
 import type { Period } from '@/components/marketing/PeriodPicker';
 import Alert from '@/components/ui/Alert';
 import EmptyState from '@/components/ui/EmptyState';
-import Spinner from '@/components/ui/Spinner';
-import { fetchJson } from '@/lib/api/authFetch';
 import { getPeriods } from '@/lib/marketingClient';
 import { queryKeys } from '@/lib/queryKeys';
 import { viewHref } from '@/lib/viewCompany';
-import type { DevCompany, DevCompanyListResponse } from '@/types/dev';
 
 /**
  * dev 의 SA 광고 대시보드 — 기업 목록(가나다순) → 그 기업의 월별 리포트 목록 → 리포트 상세.
@@ -30,15 +34,8 @@ interface Props {
   period?: Period | null;
 }
 
-const CARD =
-  'flex items-center gap-3 rounded-xl border border-border bg-surface px-4 py-3 text-left ' +
-  'hover:border-primary hover:bg-surface-2 transition-colors';
-
 export default function DevCompanyView({ companyId, period }: Props) {
-  const companies = useQuery({
-    queryKey: queryKeys.devCompanies(),
-    queryFn: () => fetchJson<DevCompanyListResponse>('/api/dev/companies', undefined, '기업 목록 조회 실패'),
-  });
+  const companies = useDevCompanies();
 
   const company = companyId == null ? undefined : companies.data?.items.find((c) => c.id === companyId);
 
@@ -53,7 +50,11 @@ export default function DevCompanyView({ companyId, period }: Props) {
       ) : companies.isLoading ? (
         <Loading label="기업 목록을 불러오는 중…" />
       ) : companyId == null ? (
-        <CompanyList companies={companies.data?.items ?? []} />
+        <CompanyCards
+          companies={companies.data?.items ?? []}
+          hrefFor={(id) => viewHref(id)}
+          intro="기업을 고르면 그 기업의 월별 리포트를 읽기 전용으로 봅니다."
+        />
       ) : !company ? (
         <EmptyState
           icon="bx-buildings"
@@ -62,7 +63,7 @@ export default function DevCompanyView({ companyId, period }: Props) {
         />
       ) : (
         <>
-          <ViewNotice company={company} />
+          <ViewNotice company={company} what="리포트" />
           {period ? (
             <ReportDetail key={company.id} companyId={company.id} period={period} />
           ) : (
@@ -110,77 +111,6 @@ function Breadcrumb({
         </>
       )}
     </nav>
-  );
-}
-
-function ViewNotice({ company }: { company: DevCompany }) {
-  return (
-    <div className="flex items-start gap-2 rounded-xl border border-badge-warn-bdr bg-badge-warn-bg px-4 py-3 text-sm text-badge-warn-fg">
-      <i className="bx bx-show text-lg shrink-0" aria-hidden />
-      <p>
-        <strong className="font-semibold">{company.name}</strong> 의 리포트를 읽기 전용으로 보고 있습니다.
-        데이터는 바꿀 수 없고, 열람 기록은 감사 로그에 남습니다.
-      </p>
-    </div>
-  );
-}
-
-function Loading({ label }: { label: string }) {
-  return (
-    <div className="flex items-center justify-center gap-3 py-16 text-fg-subtle">
-      <Spinner size="sm" />
-      <span className="text-sm">{label}</span>
-    </div>
-  );
-}
-
-// ── 1단계: 기업 목록 ──────────────────────────────────────────────────────────
-
-/** 가나다순 — 한글·영문·숫자가 섞여도 사람이 읽는 순서로 */
-export function sortCompanies(items: DevCompany[]): DevCompany[] {
-  return [...items].sort((a, b) => a.name.localeCompare(b.name, 'ko', { numeric: true }));
-}
-
-function CompanyList({ companies }: { companies: DevCompany[] }) {
-  if (companies.length === 0) {
-    return (
-      <EmptyState
-        icon="bx-buildings"
-        title="등록된 기업이 없습니다"
-        action={<Link href="/dev/companies" className="text-sm text-primary hover:underline">기업 관리로</Link>}
-      />
-    );
-  }
-  return (
-    <section aria-label="기업 목록" className="space-y-3">
-      <p className="text-sm text-fg-muted">
-        기업을 고르면 그 기업의 월별 리포트를 읽기 전용으로 봅니다. ({companies.length}곳)
-      </p>
-      <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {sortCompanies(companies).map((c) => (
-          <li key={c.id}>
-            <Link href={viewHref(c.id)} className={CARD}>
-              <span className="flex items-center justify-center w-10 h-10 rounded-lg bg-primary-soft text-primary shrink-0">
-                <i className="bx bx-buildings text-xl" aria-hidden />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="flex items-center gap-1.5">
-                  <span className="truncate font-semibold text-fg">{c.name}</span>
-                  {c.is_trial && (
-                    <span className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold bg-primary-soft text-primary">체험</span>
-                  )}
-                  {!c.is_active && (
-                    <span className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold bg-surface-3 text-fg-muted">정지</span>
-                  )}
-                </span>
-                <span className="block text-xs text-fg-subtle mt-0.5">계정 {c.user_count}개</span>
-              </span>
-              <i className="bx bx-chevron-right text-fg-subtle shrink-0" aria-hidden />
-            </Link>
-          </li>
-        ))}
-      </ul>
-    </section>
   );
 }
 

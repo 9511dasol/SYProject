@@ -11,6 +11,7 @@ import DataTable, { type Column } from '@/components/ui/DataTable';
 import { Input } from '@/components/ui/Field';
 import Modal from '@/components/ui/Modal';
 import { formatCount, formatDateTime } from '@/lib/format';
+import { viewCompanyHeaders } from '@/lib/viewCompany';
 import { useToast } from '@/components/providers/ToastProvider';
 import type { PeriodDeleteResponse, PeriodOverviewItem, PeriodOverviewResponse } from '@/types/periodAdmin';
 
@@ -35,7 +36,12 @@ function HasBadge({ has, label }: { has: boolean; label: string }) {
   );
 }
 
-export default function AdminPeriodsClient() {
+/**
+ * viewCompanyId — dev 가 고른 기업을 읽기 전용으로 볼 때만 넘어온다. 이때는 조회에 기업 헤더를
+ * 붙이고, 삭제 버튼은 숨기며, 예산 창은 보기만 한다(백엔드도 쓰기 요청을 403 으로 막는다).
+ */
+export default function AdminPeriodsClient({ viewCompanyId }: { viewCompanyId?: number }) {
+  const readOnly = viewCompanyId != null;
   const queryClient = useQueryClient();
   const { toast: pushToast } = useToast();
 
@@ -44,9 +50,13 @@ export default function AdminPeriodsClient() {
   const [confirmText, setConfirmText] = useState('');
 
   const periodsQuery = useQuery({
-    queryKey: queryKeys.adminPeriods(),
+    queryKey: queryKeys.adminPeriods(viewCompanyId),
     queryFn: () =>
-      fetchJson<PeriodOverviewResponse>('/api/admin/periods', undefined, '기간 목록 조회 실패'),
+      fetchJson<PeriodOverviewResponse>(
+        '/api/admin/periods',
+        { headers: viewCompanyHeaders(viewCompanyId) },
+        '기간 목록 조회 실패',
+      ),
   });
 
   const reload = useCallback(() => {
@@ -150,10 +160,12 @@ export default function AdminPeriodsClient() {
             <i className="bx bx-wallet text-sm" />
             예산
           </Button>
-          <Button variant="ghost" tone="danger" size="sm" onClick={() => setTarget(item)}>
-            <i className="bx bx-trash text-sm" />
-            삭제
-          </Button>
+          {!readOnly && (
+            <Button variant="ghost" tone="danger" size="sm" onClick={() => setTarget(item)}>
+              <i className="bx bx-trash text-sm" />
+              삭제
+            </Button>
+          )}
         </div>
       ),
     },
@@ -163,11 +175,18 @@ export default function AdminPeriodsClient() {
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
       <div>
         <h1 className="text-xl font-bold text-fg">업로드 데이터 관리</h1>
-        <p className="mt-1 text-sm text-fg-subtle">
-          연월별로 저장된 마케팅 데이터 현황입니다. 잘못 올린 기간은 데이터 행 · 코멘트 · 엑셀 원본까지
-          한 번에 삭제할 수 있습니다. 엑셀 리포트의 <span className="font-medium text-fg-muted">매체별 예산</span>{' '}
-          도 여기서 기간별로 입력합니다 — 입력하지 않은 기간은 그 이전에 입력한 값을 이어받습니다.
-        </p>
+        {readOnly ? (
+          <p className="mt-1 text-sm text-fg-subtle">
+            연월별로 저장된 마케팅 데이터 현황입니다. <span className="font-medium text-fg-muted">예산</span>{' '}
+            을 누르면 그 기간의 매체별 예산을 볼 수 있습니다.
+          </p>
+        ) : (
+          <p className="mt-1 text-sm text-fg-subtle">
+            연월별로 저장된 마케팅 데이터 현황입니다. 잘못 올린 기간은 데이터 행 · 코멘트 · 엑셀 원본까지
+            한 번에 삭제할 수 있습니다. 엑셀 리포트의 <span className="font-medium text-fg-muted">매체별 예산</span>{' '}
+            도 여기서 기간별로 입력합니다 — 입력하지 않은 기간은 그 이전에 입력한 값을 이어받습니다.
+          </p>
+        )}
       </div>
 
       {error && <Alert>{error.message}</Alert>}
@@ -187,7 +206,9 @@ export default function AdminPeriodsClient() {
         empty={{
           icon: 'bx-data',
           title: '저장된 데이터가 없습니다.',
-          description: '대시보드의 데이터 업로드에서 CSV 또는 엑셀을 저장하면 여기에 기간이 나타납니다.',
+          description: readOnly
+            ? '이 기업이 아직 마케팅 데이터를 올리지 않았습니다.'
+            : '대시보드의 데이터 업로드에서 CSV 또는 엑셀을 저장하면 여기에 기간이 나타납니다.',
         }}
       />
 
@@ -195,6 +216,7 @@ export default function AdminPeriodsClient() {
         <MediaBudgetModal
           year={budgetTarget.year}
           month={budgetTarget.month}
+          viewCompanyId={viewCompanyId}
           onClose={() => setBudgetTarget(null)}
           onSaved={handleBudgetSaved}
           onError={handleBudgetError}

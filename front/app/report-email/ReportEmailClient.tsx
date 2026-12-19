@@ -344,7 +344,12 @@ function SectionHeader({ step, title, description }: { step: string; title: stri
 
 // ── 메인 컴포넌트 ─────────────────────────────────────────────────────────────
 
-export default function ReportEmailClient() {
+/**
+ * viewCompanyId — dev 가 고른 기업. 있으면 읽기 전용 열람이다: 발송 이력만 그 기업 헤더를 실어
+ * 읽고, 미리보기(AI 코멘트 생성·저장)·발송처럼 데이터를 바꾸는 화면은 아예 그리지 않는다.
+ */
+export default function ReportEmailClient({ viewCompanyId }: { viewCompanyId?: number } = {}) {
+  const readOnly = viewCompanyId != null;
   const queryClient = useQueryClient();
 
   const [currPeriod, setCurrPeriod] = useState<Period | null>(null);
@@ -389,6 +394,8 @@ export default function ReportEmailClient() {
     queryKey: queryKeys.periods(),
     queryFn: () => getPeriods(),
     staleTime: 60_000,
+    // 기간 목록은 발송 폼에서만 쓴다 — 열람 중에는 폼이 없으니 부르지 않는다
+    enabled: !readOnly,
   });
 
   // 초기 선택: 첫 번째(최신) = 당월, 두 번째 = 전월.
@@ -416,10 +423,11 @@ export default function ReportEmailClient() {
   }, []);
 
   // 발송 이력
-  const { data: logs = [], isFetching: logsFetching } = useQuery({
-    queryKey: queryKeys.reportLogs(),
-    queryFn: () => getReportLogs(30),
-    refetchInterval: 10_000,
+  // 열람 중에는 자동 갱신하지 않는다 — 요청마다 열람 감사 로그가 남으므로 새로고침 버튼으로만 다시 읽는다
+  const { data: logs = [], isFetching: logsFetching, refetch: refetchLogs } = useQuery({
+    queryKey: queryKeys.reportLogs(viewCompanyId),
+    queryFn: () => getReportLogs(30, viewCompanyId),
+    refetchInterval: readOnly ? false : 10_000,
   });
 
   const previewMutation = useMutation({
@@ -515,11 +523,14 @@ export default function ReportEmailClient() {
             코멘트 & 리포트 메일
           </h1>
           <p className="text-sm text-fg-muted leading-relaxed max-w-xl">
-            DB에 저장된 광고 데이터를 기간 비교 분석하고, AI가 자동으로 코멘트를 작성해 이메일로 발송합니다.
+            {readOnly
+              ? '이 기업이 보낸 리포트 메일 발송 이력입니다. 열람 중에는 미리보기와 발송을 할 수 없습니다.'
+              : 'DB에 저장된 광고 데이터를 기간 비교 분석하고, AI가 자동으로 코멘트를 작성해 이메일로 발송합니다.'}
           </p>
         </div>
 
-        {/* 리포트 발송 폼 */}
+        {/* 리포트 발송 폼 — 열람 중에는 그리지 않는다(미리보기·발송 모두 데이터를 바꾼다) */}
+        {!readOnly && (
         <section>
           <div className="rounded-2xl border border-border bg-surface shadow-card p-5 sm:p-7">
             <SectionHeader
@@ -648,17 +659,32 @@ export default function ReportEmailClient() {
             </form>
           </div>
         </section>
+        )}
 
         {/* 발송 이력 */}
         <section>
           <div className="rounded-2xl border border-border bg-surface shadow-card p-5 sm:p-7">
             <div className="flex items-center justify-between mb-6">
               <SectionHeader
-                step="02"
+                step={readOnly ? '01' : '02'}
                 title="발송 이력"
-                description="최근 30건의 리포트 메일 발송 이력입니다. 10초마다 자동 갱신됩니다."
+                description={
+                  readOnly
+                    ? '최근 30건의 리포트 메일 발송 이력입니다. 새로고침을 누르면 다시 불러옵니다.'
+                    : '최근 30건의 리포트 메일 발송 이력입니다. 10초마다 자동 갱신됩니다.'
+                }
               />
-              {logsFetching && (
+              {readOnly ? (
+                <button
+                  type="button"
+                  onClick={() => refetchLogs()}
+                  disabled={logsFetching}
+                  className="shrink-0 flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border border-border bg-surface text-fg hover:bg-surface-2 transition-colors disabled:opacity-50"
+                >
+                  <i className={`bx bx-refresh text-base ${logsFetching ? 'animate-spin' : ''}`} aria-hidden />
+                  새로고침
+                </button>
+              ) : logsFetching && (
                 <span className="w-4 h-4 rounded-full border-2 border-border border-t-blue-500 animate-spin shrink-0 mt-0.5" aria-label="갱신 중" />
               )}
             </div>
@@ -667,6 +693,7 @@ export default function ReportEmailClient() {
         </section>
 
         {/* 미리보기를 건너뛴 직접 발송 — 외부로 나가는 메일은 회수할 수 없다 */}
+        {!readOnly && (
         <ConfirmDialog
           open={confirmSend}
           onClose={() => setConfirmSend(false)}
@@ -692,8 +719,10 @@ export default function ReportEmailClient() {
             </>
           }
         />
+        )}
 
         {/* 미리보기 모달 — 발송될 메일과 같은 HTML 을 확인하고 그 자리에서 발송한다 */}
+        {!readOnly && (
         <Modal
           open={preview !== null}
           onClose={() => setPreview(null)}
@@ -755,8 +784,10 @@ export default function ReportEmailClient() {
             />
           )}
         </Modal>
+        )}
 
-        {/* 자동 발송 안내 */}
+        {/* 자동 발송 안내 — 월간 자동 발송은 플랫폼 자체 기업에만 돌아 열람 중에는 맞지 않는 안내라 감춘다 */}
+        {!readOnly && (
         <section>
           <div className="rounded-2xl border border-border bg-surface shadow-card p-5 sm:p-7">
             {/*
@@ -787,6 +818,7 @@ export default function ReportEmailClient() {
             </div>
           </div>
         </section>
+        )}
       </div>
     </>
   );

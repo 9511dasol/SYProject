@@ -1,6 +1,7 @@
 import { isAxiosError } from 'axios';
 import { browserApi as api } from '@/lib/api/browserApi';
 import type { KeywordMailSection } from '@/types/keywordCompare';
+import { viewCompanyHeaders } from '@/lib/viewCompany';
 
 // BFF Route Handler(/api/report-mail/*)를 거쳐 FastAPI로 전달된다.
 // 예전에는 브라우저가 FastAPI를 직접 호출했는데, 그러면 Authorization 헤더를 실을
@@ -81,10 +82,12 @@ export async function sendReportMail(payload: SendReportPayload): Promise<SendRe
   }
 }
 
-export async function getReportLogs(limit = 50): Promise<ReportLog[]> {
+/** viewCompanyId — dev 가 다른 기업의 발송 이력을 읽기 전용으로 볼 때 그 기업 */
+export async function getReportLogs(limit = 50, viewCompanyId?: number): Promise<ReportLog[]> {
   try {
     const { data } = await api.get<ReportLog[]>('/api/report-mail/logs', {
       params: { limit },
+      headers: viewCompanyHeaders(viewCompanyId),
     });
     return data;
   } catch (err) {

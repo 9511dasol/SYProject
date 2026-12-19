@@ -6,7 +6,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Query
 from pydantic import BaseModel, ConfigDict, EmailStr, field_validator
 from sqlalchemy.orm import Session
 
-from app.core.ai_budget import require_ai_budget
+from app.core.ai_budget import require_tenant_ai_budget
 from app.core.database import SessionLocal
 from app.core.feature_flags import require_feature_flag
 from app.core.security import (
@@ -92,7 +92,7 @@ class LogResponse(BaseModel):
     "/preview",
     response_model=PreviewReportResponse,
     summary="리포트 미리보기 (발송 없음)",
-    dependencies=[Depends(require_ai_budget)],
+    dependencies=[Depends(require_tenant_ai_budget)],
 )
 def preview_report(
     body: PreviewReportRequest,
@@ -120,7 +120,7 @@ def preview_report(
 @router.post(
     "/send",
     summary="리포트 메일 발송 (백그라운드)",
-    dependencies=[Depends(require_outbound_allowed), Depends(require_ai_budget)],
+    dependencies=[Depends(require_outbound_allowed), Depends(require_tenant_ai_budget)],
 )
 def send_report(
     body: SendReportRequest,
@@ -168,7 +168,7 @@ def send_report(
     summary="리포트 메일 발송 (동기 — 관리자 점검용)",
     # require_admin 이 이미 trial 을 걸러내지만, 발송 경로마다 "외부로 나간다"는
     # 사실을 명시해 둔다 — 나중에 권한이 완화돼도 체험 차단은 남는다.
-    dependencies=[Depends(require_outbound_allowed), Depends(require_ai_budget)],
+    dependencies=[Depends(require_outbound_allowed), Depends(require_tenant_ai_budget)],
 )
 def send_report_sync(
     body: SendReportRequest,

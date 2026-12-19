@@ -5,6 +5,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { fetchJson, sendJson } from '@/lib/api/authFetch';
 import { formatCount } from '@/lib/format';
 import { queryKeys } from '@/lib/queryKeys';
+import { viewCompanyHeaders } from '@/lib/viewCompany';
 import Button from '@/components/ui/Button';
 import Modal from '@/components/ui/Modal';
 import Spinner from '@/components/ui/Spinner';
@@ -16,6 +17,8 @@ interface Props {
   onClose: () => void;
   onSaved: (message: string) => void;
   onError: (message: string) => void;
+  /** dev 가 고른 기업을 볼 때만 — 조회에 기업 헤더를 붙이고, 입력·저장 없이 보기만 한다 */
+  viewCompanyId?: number;
 }
 
 function periodKey(year: number, month: number): string {
@@ -37,12 +40,18 @@ function toDraft(data: MediaBudgetsResponse): Draft {
  * 호출하는 쪽에서 열 때만 마운트한다 — 닫을 때 언마운트되면서 조회 결과와 입력 중이던
  * 값이 함께 사라지므로, 다음에 열 때 옛 기간의 값이 잠깐 비치는 일이 없다.
  */
-export default function MediaBudgetModal({ year, month, onClose, onSaved, onError }: Props) {
+export default function MediaBudgetModal({ year, month, onClose, onSaved, onError, viewCompanyId }: Props) {
+  const readOnly = viewCompanyId != null;
   const budgetsPath = `/api/admin/periods/${year}/${month}/budgets`;
 
   const budgetsQuery = useQuery({
-    queryKey: queryKeys.adminMediaBudgets(year, month),
-    queryFn: () => fetchJson<MediaBudgetsResponse>(budgetsPath, undefined, '예산 조회 실패'),
+    queryKey: queryKeys.adminMediaBudgets(year, month, viewCompanyId),
+    queryFn: () =>
+      fetchJson<MediaBudgetsResponse>(
+        budgetsPath,
+        { headers: viewCompanyHeaders(viewCompanyId) },
+        '예산 조회 실패',
+      ),
     // 입력 중에 백그라운드 재조회가 들어와 draft 를 흔들지 않도록 창이 열려 있는 동안은 고정한다
     staleTime: Infinity,
     refetchOnWindowFocus: false,
@@ -112,7 +121,8 @@ export default function MediaBudgetModal({ year, month, onClose, onSaved, onErro
             <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800
               dark:border-amber-900/40 dark:bg-amber-900/20 dark:text-amber-400">
               이 기간에 저장된 예산이 없어 <span className="font-semibold">{data.inherited_from}</span>{' '}
-              값을 이어받아 보여주고 있습니다. 그대로 저장하면 이 기간의 값으로 고정됩니다.
+              값을 이어받아 보여주고 있습니다.
+              {!readOnly && ' 그대로 저장하면 이 기간의 값으로 고정됩니다.'}
             </div>
           )}
 
@@ -128,6 +138,7 @@ export default function MediaBudgetModal({ year, month, onClose, onSaved, onErro
                 <input
                   id={`budget-${media}`}
                   inputMode="numeric"
+                  readOnly={readOnly}
                   value={values[media] ?? ''}
                   onChange={(e) =>
                     setDraft((prev) => ({ ...prev, [media]: e.target.value.replace(/[^\d.]/g, '') }))
@@ -147,11 +158,13 @@ export default function MediaBudgetModal({ year, month, onClose, onSaved, onErro
 
           <div className="flex justify-end gap-2">
             <Button variant="outline" size="md" onClick={onClose}>
-              취소
+              {readOnly ? '닫기' : '취소'}
             </Button>
-            <Button size="md" onClick={handleSave} isLoading={saving}>
-              저장
-            </Button>
+            {!readOnly && (
+              <Button size="md" onClick={handleSave} isLoading={saving}>
+                저장
+              </Button>
+            )}
           </div>
         </div>
       )}

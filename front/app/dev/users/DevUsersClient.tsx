@@ -28,11 +28,11 @@ type PendingAction =
   | { kind: 'deactivate'; user: DevUserItem }
   | { kind: 'delete'; user: DevUserItem };
 
-export default function DevUsersClient() {
+export default function DevUsersClient({ initialCompanyId = null }: { initialCompanyId?: number | null }) {
   const queryClient = useQueryClient();
   const { toast: addToast } = useToast();
 
-  const [companyId, setCompanyId] = useState<number | null>(null);
+  const [companyId, setCompanyId] = useState<number | null>(initialCompanyId);
   const [createOpen, setCreateOpen] = useState(false);
   const [form, setForm] = useState<{ email: string; password: string; name: string; role: CreatableRole }>(
     { email: '', password: '', name: '', role: 'member' },
@@ -215,6 +215,10 @@ export default function DevUsersClient() {
                 {c.name}
               </option>
             ))}
+            {/* 주소(?company=)로 받은 기업이 목록에 없으면 — 보이는 필터와 실제 필터가 어긋나지 않게 */}
+            {companyId != null && !companiesQuery.isLoading && !companies.some((c) => c.id === companyId) && (
+              <option value={companyId}>기업 #{companyId} (없음)</option>
+            )}
           </select>
           <Button
             onClick={() => {
@@ -284,7 +288,7 @@ export default function DevUsersClient() {
           onSubmit={(e) => {
             e.preventDefault();
             setCreateError(null);
-            if (companyId === null) {
+            if (companyId === null || !companies.some((c) => c.id === companyId)) {
               setCreateError('먼저 상단에서 기업을 선택해 주세요.');
               return;
             }

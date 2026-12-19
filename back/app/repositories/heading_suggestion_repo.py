@@ -1,6 +1,7 @@
 from sqlalchemy import String, cast, or_
 from sqlalchemy.orm import Session
 
+from app.core.tenant import actor_company_id
 from app.models.heading_suggestion_model import HeadingSuggestion
 from app.models.user_model import User
 
@@ -44,9 +45,9 @@ class HeadingSuggestionRepository:
             image_path=image_path,
             headings=headings,
         )
-        # 소속 기업 기록 — dev(무소속)의 생성은 server_default(sy) 폴백에 맡긴다.
-        if user.company_id is not None:
-            record.company_id = user.company_id
+        # 소속 기업 기록 — dev(무소속)는 sy 로 귀속한다(actor_company_id). 예전엔 server_default(sy)
+        # 에 맡겼으나 0015 가 기본값을 지워, dev 의 새 생성이 토큰만 쓰고 NOT NULL 로 500 이 났다.
+        record.company_id = actor_company_id(user)
         self.db.add(record)
         self.db.commit()
         self.db.refresh(record)

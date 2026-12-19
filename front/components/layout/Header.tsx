@@ -1,10 +1,12 @@
 'use client';
 
+import { Suspense } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { NAV_GROUPS } from '@/config/navigation';
 import type { NavItem } from '@/types/navigation';
 import AlertCenter from '@/components/layout/AlertCenter';
+import ViewCompanyBar from '@/components/layout/ViewCompanyBar';
 import ThemeToggle from '@/components/ui/ThemeToggle';
 
 // ── 타입 ──────────────────────────────────────────────────────────────────────
@@ -94,6 +96,10 @@ export default function Header({ onMenuClick }: HeaderProps) {
 
       {/* 우측 액션 */}
       <div className="ml-auto flex items-center gap-1.5">
+        {/* dev 가 업무 화면에서 보고 있는 기업 — 주소(?company=)를 읽으므로 Suspense 안에 */}
+        <Suspense fallback={null}>
+          <ViewCompanyBar />
+        </Suspense>
         <AlertCenter />
         <ThemeToggle />
       </div>

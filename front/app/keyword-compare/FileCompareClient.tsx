@@ -897,8 +897,11 @@ function ResultView({
 
   // 리포트 메일로 넘기기 — 이 결과는 서버에 없으므로 요약을 만들어 탭 저장소로 넘기고
   // 메일 화면으로 간다. 메일 기능이 꺼진 기업에는 버튼을 보이지 않는다.
+  // dev 는 리포트 메일을 보낼 수 없으므로(기업 열람은 읽기 전용) 버튼을 보이지 않는다.
   const router = useRouter();
-  const mailEnabled = useFeatureEnabled('is_report_email_enabled');
+  const { data: mailSession } = useSession();
+  const mailEnabled =
+    useFeatureEnabled('is_report_email_enabled') && mailSession?.user.role !== 'dev';
   const sendToMail = useCallback(() => {
     attachToMail(ownerId, buildMailSection(sheet, fileName));
     router.push('/report-email');

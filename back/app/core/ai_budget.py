@@ -17,7 +17,7 @@ from fastapi import Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.core.security import get_db
-from app.core.tenant import TenantContext, get_tenant_context
+from app.core.tenant import TenantContext, get_actor_company_id, get_tenant_context
 from app.repositories.ai_tool_usage_log_repo import AIToolUsageLogRepository
 from app.repositories.ai_usage_budget_repo import AIUsageBudgetRepository
 
@@ -48,7 +48,19 @@ def check_ai_budget(db: Session, company_id: int) -> None:
 
 def require_ai_budget(
     db: Session = Depends(get_db),
+    company_id: int = Depends(get_actor_company_id),
+) -> None:
+    """개인 AI 도구(헤딩 문구·이미지 정제)의 예산 게이트 — 사용자 소속 기업 기준.
+
+    업무 데이터의 테넌트 컨텍스트를 거치지 않는다: dev 가 기업을 고르지 않아도(헤더 없음)
+    쓸 수 있고, 열람 감사 행도 남기지 않는다. dev 의 사용량은 sy 에 귀속한다.
+    """
+    check_ai_budget(db, company_id)
+
+
+def require_tenant_ai_budget(
+    db: Session = Depends(get_db),
     ctx: TenantContext = Depends(get_tenant_context),
 ) -> None:
-    """AI를 호출하는 라우터의 dependencies에 걸어 쓰는 의존성 — 사용자 기업 기준."""
+    """기업 데이터로 AI 를 부르는 엔드포인트(코멘트 생성·리포트 메일)의 예산 게이트 — 대상 기업 기준."""
     check_ai_budget(db, ctx.company_id)

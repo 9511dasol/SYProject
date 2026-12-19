@@ -1,10 +1,12 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchJson, sendJson } from '@/lib/api/authFetch';
 import { formatCount, formatDateTime } from '@/lib/format';
 import { queryKeys } from '@/lib/queryKeys';
+import { viewCompanyHeaders } from '@/lib/viewCompany';
 import Alert from '@/components/ui/Alert';
 import Button from '@/components/ui/Button';
 import DataTable, { type Column } from '@/components/ui/DataTable';
@@ -33,16 +35,17 @@ function meterColor(ratio: number): string {
   return 'bg-primary';
 }
 
-function UsageSummaryPanel() {
+function UsageSummaryPanel({ viewCompanyId }: { viewCompanyId?: number }) {
+  const readOnly = viewCompanyId != null;
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
   const summaryQuery = useQuery({
-    queryKey: queryKeys.adminAiUsageSummary(),
+    queryKey: queryKeys.adminAiUsageSummary(viewCompanyId),
     queryFn: () =>
       fetchJson<AIUsageSummary>(
         '/api/admin/ai-usage-logs/summary',
-        undefined,
+        { headers: viewCompanyHeaders(viewCompanyId) },
         '사용량 요약 조회 실패',
       ),
   });
@@ -121,20 +124,37 @@ function UsageSummaryPanel() {
             Gemini 응답의 usage_metadata를 합산한 값입니다. Google 실제 과금과는 무관한 내부 참고용 수치입니다.
           </p>
         </div>
-        <form onSubmit={handleSaveBudget} className="flex items-end gap-2">
-          <Input
-            label="월간 예산(토큰)"
-            type="number"
-            min={0}
-            value={budgetInput}
-            onChange={(e) => setDraftBudget(e.target.value)}
-            placeholder="미설정"
-            className="w-32 px-2.5 py-1.5"
-          />
-          <Button type="submit" size="sm" isLoading={saving} className="mb-0.5">
-            저장
-          </Button>
-        </form>
+        {readOnly ? (
+          // 열람 중에는 예산을 바꿀 수 없다 — dev 는 기업 · 체험 관리에서 기업별 예산을 정한다
+          <p className="text-xs text-fg-subtle">
+            월간 예산:{' '}
+            <span className="font-semibold text-fg">
+              {summary.monthly_token_budget > 0 ? `${formatCount(summary.monthly_token_budget)} 토큰` : '미설정'}
+            </span>
+            <span className="block mt-0.5">
+              예산은{' '}
+              <Link href="/dev/companies" className="text-primary hover:underline">
+                기업 · 체험 관리
+              </Link>
+              에서 바꿀 수 있습니다.
+            </span>
+          </p>
+        ) : (
+          <form onSubmit={handleSaveBudget} className="flex items-end gap-2">
+            <Input
+              label="월간 예산(토큰)"
+              type="number"
+              min={0}
+              value={budgetInput}
+              onChange={(e) => setDraftBudget(e.target.value)}
+              placeholder="미설정"
+              className="w-32 px-2.5 py-1.5"
+            />
+            <Button type="submit" size="sm" isLoading={saving} className="mb-0.5">
+              저장
+            </Button>
+          </form>
+        )}
       </div>
 
       {error && (
@@ -162,7 +182,9 @@ function UsageSummaryPanel() {
       ) : (
         <p className="text-sm text-fg">
           이번 달 사용량: <span className="font-semibold">{formatCount(summary.total_tokens)}</span> 토큰
-          <span className="ml-2 text-xs text-fg-subtle">(월간 예산을 설정하면 잔여량도 함께 표시됩니다)</span>
+          {!readOnly && (
+            <span className="ml-2 text-xs text-fg-subtle">(월간 예산을 설정하면 잔여량도 함께 표시됩니다)</span>
+          )}
         </p>
       )}
 
@@ -179,18 +201,22 @@ function UsageSummaryPanel() {
   );
 }
 
-export default function AdminAiUsageLogsClient() {
+/**
+ * viewCompanyId — dev 가 고른 기업을 읽기 전용으로 볼 때만 넘어온다. 이때는 조회에 기업 헤더를
+ * 붙이고 월간 예산 입력을 숨긴다(백엔드도 쓰기 요청을 403 으로 막는다).
+ */
+export default function AdminAiUsageLogsClient({ viewCompanyId }: { viewCompanyId?: number }) {
   const [tool, setTool] = useState<AIToolKey | ''>('');
   const [offset, setOffset] = useState(0);
 
   const logsQuery = useQuery({
-    queryKey: queryKeys.adminAiUsageLogs(tool, offset),
+    queryKey: queryKeys.adminAiUsageLogs(tool, offset, viewCompanyId),
     queryFn: () => {
       const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(offset) });
       if (tool) params.set('tool', tool);
       return fetchJson<AIToolUsageLogListResponse>(
         `/api/admin/ai-usage-logs?${params.toString()}`,
-        undefined,
+        { headers: viewCompanyHeaders(viewCompanyId) },
         '사용 이력 조회 실패',
       );
     },
@@ -256,7 +282,7 @@ export default function AdminAiUsageLogsClient() {
         </p>
       </div>
 
-      <UsageSummaryPanel />
+      <UsageSummaryPanel viewCompanyId={viewCompanyId} />
 
       <div className="sm:max-w-64">
         <Select

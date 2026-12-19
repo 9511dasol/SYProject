@@ -14,12 +14,16 @@ import type {
   WatchCreateItem,
   WatchUpdatePayload,
 } from '@/types/rankMonitor';
+import { viewCompanyHeaders } from '@/lib/viewCompany';
+
+// 아래 조회 함수들의 viewCompanyId 는 dev 의 기업 열람(lib/viewCompany.ts)에서만 준다.
+// 쓰기 함수는 헤더를 붙이지 않는다 — 열람 화면에서는 쓰기 UI 자체를 숨긴다.
 
 /** 감시 키워드 목록 (최신 스냅샷 포함). */
-export function fetchRankWatches(): Promise<RankWatchListResponse> {
+export function fetchRankWatches(viewCompanyId?: number): Promise<RankWatchListResponse> {
   return fetchJson<RankWatchListResponse>(
     '/api/rank-monitor/watches',
-    undefined,
+    { headers: viewCompanyHeaders(viewCompanyId) },
     '감시 키워드 목록을 불러오지 못했습니다.',
   );
 }
@@ -55,10 +59,14 @@ export function deleteRankWatch(id: number) {
 }
 
 /** 순위 이력 — 그래프용 날짜 오름차순. */
-export function fetchRankHistory(id: number, limit = 90): Promise<RankHistoryResponse> {
+export function fetchRankHistory(
+  id: number,
+  limit = 90,
+  viewCompanyId?: number,
+): Promise<RankHistoryResponse> {
   return fetchJson<RankHistoryResponse>(
     `/api/rank-monitor/watches/${id}/history?limit=${limit}`,
-    undefined,
+    { headers: viewCompanyHeaders(viewCompanyId) },
     '순위 이력을 불러오지 못했습니다.',
   );
 }
@@ -86,12 +94,16 @@ export async function uploadRankReport(
 }
 
 /** 알림 발송 이력 (watchId 를 주면 그 감시의 것만). */
-export function fetchRankAlerts(watchId?: number, limit = 20): Promise<AlertLogListResponse> {
+export function fetchRankAlerts(
+  watchId?: number,
+  limit = 20,
+  viewCompanyId?: number,
+): Promise<AlertLogListResponse> {
   const params = new URLSearchParams({ limit: String(limit) });
   if (watchId !== undefined) params.set('watch_id', String(watchId));
   return fetchJson<AlertLogListResponse>(
     `/api/rank-monitor/alerts?${params.toString()}`,
-    undefined,
+    { headers: viewCompanyHeaders(viewCompanyId) },
     '알림 이력을 불러오지 못했습니다.',
   );
 }
@@ -100,28 +112,29 @@ export function fetchRankAlerts(watchId?: number, limit = 20): Promise<AlertLogL
 export function fetchBidEstimate(
   watchId: number,
   maxPosition = 5,
+  viewCompanyId?: number,
 ): Promise<BidEstimateResponse> {
   return fetchJson<BidEstimateResponse>(
     `/api/rank-monitor/watches/${watchId}/bid-estimate?max_position=${maxPosition}`,
-    undefined,
+    { headers: viewCompanyHeaders(viewCompanyId) },
     '예상 입찰가를 불러오지 못했습니다.',
   );
 }
 
 /** 키워드 경쟁 지표 — 검색량·경쟁정도·평균 노출 광고 수. */
-export function fetchKeywordInsight(watchId: number): Promise<KeywordInsight> {
+export function fetchKeywordInsight(watchId: number, viewCompanyId?: number): Promise<KeywordInsight> {
   return fetchJson<KeywordInsight>(
     `/api/rank-monitor/watches/${watchId}/insight`,
-    undefined,
+    { headers: viewCompanyHeaders(viewCompanyId) },
     '경쟁 지표를 불러오지 못했습니다.',
   );
 }
 
 /** 자동 수집을 쓸 수 있는 상태인지 (API 키 설정 여부). */
-export function fetchCollectStatus(): Promise<CollectStatus> {
+export function fetchCollectStatus(viewCompanyId?: number): Promise<CollectStatus> {
   return fetchJson<CollectStatus>(
     '/api/rank-monitor/collect/status',
-    undefined,
+    { headers: viewCompanyHeaders(viewCompanyId) },
     '수집 설정 상태를 확인하지 못했습니다.',
   );
 }

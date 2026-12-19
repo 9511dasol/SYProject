@@ -569,7 +569,16 @@ function WatchSettingsFields({
   );
 }
 
-export default function RankMonitorClient() {
+/**
+ * viewCompanyId — dev 의 기업 열람(lib/viewCompany.ts)일 때만 준다. 그때는 읽기 전용이라
+ * 등록·수정·삭제·수집·알림 평가·업로드 UI 를 숨기고, 조회마다 기업 헤더를 붙인다.
+ * 주지 않으면(일반 사용자) 예전 화면 그대로다.
+ */
+/** 감시 목록의 작업 칸(수정·일시정지·삭제) 제목 — 열람 모드가 이 칸을 뺄 때도 쓴다 */
+const ACTIONS_HEADER = '작업';
+
+export default function RankMonitorClient({ viewCompanyId }: { viewCompanyId?: number } = {}) {
+  const readOnly = viewCompanyId != null;
   const queryClient = useQueryClient();
   const { toast: pushToast } = useToast();
 
@@ -598,8 +607,9 @@ export default function RankMonitorClient() {
 
   /* ── 목록 ─────────────────────────────────────────────────────────────── */
   const watchesQuery = useQuery({
-    queryKey: queryKeys.rankWatches(),
-    queryFn: fetchRankWatches,
+    queryKey: queryKeys.rankWatches(viewCompanyId),
+    // 함수를 그대로 넘기면 TanStack Query 의 컨텍스트 객체가 viewCompanyId 자리에 들어간다
+    queryFn: () => fetchRankWatches(viewCompanyId),
   });
   const watches = watchesQuery.data?.items ?? null;
   // 목록이 갱신되면 열려 있는 상세도 같이 최신이 된다. 삭제됐으면 null 이 되어 닫힌다.
@@ -769,11 +779,13 @@ export default function RankMonitorClient() {
 
   /* ── API 자동 수집 ────────────────────────────────────────────────────── */
   const collectStatusQuery = useQuery({
-    queryKey: queryKeys.rankCollectStatus(),
-    queryFn: fetchCollectStatus,
+    queryKey: queryKeys.rankCollectStatus(viewCompanyId),
+    queryFn: () => fetchCollectStatus(viewCompanyId),
     staleTime: 5 * 60 * 1000,   // 서버 설정이라 자주 바뀌지 않는다
   });
-  const collectReady = collectStatusQuery.data?.configured ?? false;
+  // 열람 모드에서는 연결 여부가 쓰기 UI(지금 수집·업로드 칸)를 움직이지 않게 한다 — 안내 문구만 본다.
+  const collectConfigured = collectStatusQuery.data?.configured ?? false;
+  const collectReady = !readOnly && collectConfigured;
 
   const collect = useMutation({
     mutationFn: (forceResolve: boolean) => runRankCollect(forceResolve),
@@ -855,36 +867,36 @@ export default function RankMonitorClient() {
 
   /* ── 상세 이력 ────────────────────────────────────────────────────────── */
   const historyQuery = useQuery({
-    queryKey: queryKeys.rankWatchHistory(detailWatchId ?? 0),
-    queryFn: () => fetchRankHistory(detailWatchId as number),
+    queryKey: queryKeys.rankWatchHistory(detailWatchId ?? 0, viewCompanyId),
+    queryFn: () => fetchRankHistory(detailWatchId as number, undefined, viewCompanyId),
     enabled: detailWatchId !== null,
   });
 
   const alertsQuery = useQuery({
-    queryKey: queryKeys.rankWatchAlerts(detailWatchId ?? 0),
-    queryFn: () => fetchRankAlerts(detailWatchId as number),
+    queryKey: queryKeys.rankWatchAlerts(detailWatchId ?? 0, viewCompanyId),
+    queryFn: () => fetchRankAlerts(detailWatchId as number, undefined, viewCompanyId),
     enabled: detailWatchId !== null,
   });
 
   // 예상 입찰가는 외부 API 를 디바이스 수만큼 호출한다 — 모달을 열 때만 받고,
   // 목록 무효화에 휩쓸려 다시 받지 않도록 따로 오래 들고 있는다.
   const bidsQuery = useQuery({
-    queryKey: queryKeys.rankWatchBids(detailWatchId ?? 0),
-    queryFn: () => fetchBidEstimate(detailWatchId as number, 5),
+    queryKey: queryKeys.rankWatchBids(detailWatchId ?? 0, viewCompanyId),
+    queryFn: () => fetchBidEstimate(detailWatchId as number, 5, viewCompanyId),
     enabled: detailWatchId !== null,
     staleTime: 10 * 60 * 1000,
   });
 
   // 경쟁 지표(검색량·경쟁정도)는 월 단위로 움직이는 값이라 더 오래 들고 있는다.
   const insightQuery = useQuery({
-    queryKey: queryKeys.rankWatchInsight(detailWatchId ?? 0),
-    queryFn: () => fetchKeywordInsight(detailWatchId as number),
+    queryKey: queryKeys.rankWatchInsight(detailWatchId ?? 0, viewCompanyId),
+    queryFn: () => fetchKeywordInsight(detailWatchId as number, viewCompanyId),
     enabled: detailWatchId !== null,
     staleTime: 60 * 60 * 1000,
   });
 
   /* ── 표 컬럼 ──────────────────────────────────────────────────────────── */
-  const columns: Column<RankWatch>[] = [
+  const allColumns: Column<RankWatch>[] = [
     {
       header: '키워드',
       primary: true,
@@ -944,7 +956,14 @@ export default function RankMonitorClient() {
             </span>
             <span className="text-[11px] text-fg-subtle">
               {stale && (
-                <span className="text-badge-amber-fg" title="다른 키워드보다 기록이 늦습니다 — 수집·업로드를 확인해 주세요">
+                <span
+                  className="text-badge-amber-fg"
+                  title={
+                    readOnly
+                      ? '다른 키워드보다 기록이 늦습니다'
+                      : '다른 키워드보다 기록이 늦습니다 — 수집·업로드를 확인해 주세요'
+                  }
+                >
                   {shortDate(w.latest.stat_date)} 기록 ·{' '}
                 </span>
               )}
@@ -996,7 +1015,7 @@ export default function RankMonitorClient() {
       ),
     },
     {
-      header: '작업',
+      header: ACTIONS_HEADER,
       align: 'right',
       className: 'whitespace-nowrap',
       // 글자 버튼 셋은 표 폭을 넘겨 '수정'이 한 글자씩 세로로 꺾이고 '삭제'가 잘렸다.
@@ -1042,6 +1061,8 @@ export default function RankMonitorClient() {
       },
     },
   ];
+  // 열람 모드에서는 작업 칸(수정·일시정지·삭제)을 통째로 뺀다 — 칸 순서가 바뀌어도 이름으로 고른다.
+  const columns = readOnly ? allColumns.filter((c) => c.header !== ACTIONS_HEADER) : allColumns;
 
   /* ── 렌더 ─────────────────────────────────────────────────────────────── */
   return (
@@ -1052,10 +1073,12 @@ export default function RankMonitorClient() {
         <div>
           <h1 className="text-xl font-bold text-fg">키워드 순위 모니터링</h1>
           <p className="mt-1 text-sm text-fg-subtle">
-            감시할 키워드를 등록하고 광고시스템의 키워드 보고서를 올리면, 날짜별 평균 노출 순위가
-            쌓이고 목표 이탈이 연속되면 표시됩니다.
+            {readOnly
+              ? '이 기업이 감시 중인 키워드의 날짜별 평균 노출 순위와 목표 이탈 현황입니다.'
+              : '감시할 키워드를 등록하고 광고시스템의 키워드 보고서를 올리면, 날짜별 평균 노출 순위가 쌓이고 목표 이탈이 연속되면 표시됩니다.'}
           </p>
         </div>
+        {!readOnly && (
         <div className="flex items-center gap-2 flex-wrap">
           {collectReady && (
             <Button
@@ -1084,6 +1107,7 @@ export default function RankMonitorClient() {
             감시 키워드 등록
           </Button>
         </div>
+        )}
       </header>
 
       {/* ── 자동 수집 상태 ────────────────────────────────────────────── */}
@@ -1091,7 +1115,7 @@ export default function RankMonitorClient() {
         <div
           className={cx(
             'flex items-center gap-2.5 rounded-xl border px-4 py-2.5 text-sm flex-wrap',
-            collectReady
+            collectConfigured
               ? 'border-badge-success-bdr bg-badge-success-bg text-badge-success-fg'
               : 'border-border bg-surface-2/60 text-fg-muted',
           )}
@@ -1100,12 +1124,15 @@ export default function RankMonitorClient() {
           onDragEnter={collectReady ? () => setUploadOpen(true) : undefined}
         >
           <i
-            className={`bx ${collectReady ? 'bx-check-circle' : 'bx-info-circle'} text-base shrink-0`}
+            className={`bx ${collectConfigured ? 'bx-check-circle' : 'bx-info-circle'} text-base shrink-0`}
             aria-hidden
           />
           <p className="flex-1 min-w-0">
-            {collectStatusQuery.data.message}
-            {collectReady && (
+            {/* 미연결 안내는 "보고서를 올리면…"으로 끝난다 — 열람 모드에서는 할 수 없는 일이라 사실만 적는다 */}
+            {readOnly && !collectConfigured
+              ? '이 기업은 순위 자동 수집이 연결되어 있지 않아, 키워드 보고서 업로드로 순위가 쌓입니다.'
+              : collectStatusQuery.data.message}
+            {collectConfigured && (
               <span className="ml-1.5 text-xs opacity-80">매일 자동으로 전일 순위를 받아옵니다.</span>
             )}
           </p>
@@ -1132,7 +1159,7 @@ export default function RankMonitorClient() {
       {/* 자동 수집이 연결돼 있으면 업로드는 과거 데이터 채우기·수동 보정용이다 — 화면
           위쪽 큰 자리를 차지하지 않게 접어 둔다. 연결 여부를 받기 전에는 그리지 않는다
           (펼쳤다 접히며 화면이 출렁이지 않게). 조회가 실패하면 펼친 채로 둔다. */}
-      {!collectStatusQuery.isPending && (!collectReady || uploadOpen) && (
+      {!readOnly && !collectStatusQuery.isPending && (!collectReady || uploadOpen) && (
       <section
         id="rank-upload-section"
         aria-label="키워드 보고서 업로드"
@@ -1307,8 +1334,9 @@ export default function RankMonitorClient() {
                 : {
                     icon: 'bx-trending-up',
                     title: '감시 중인 키워드가 없습니다',
-                    description:
-                      '감시 키워드를 등록하고 키워드 보고서를 올리면 순위 추적이 시작됩니다.',
+                    description: readOnly
+                      ? '이 기업은 아직 감시 키워드를 등록하지 않았습니다.'
+                      : '감시 키워드를 등록하고 키워드 보고서를 올리면 순위 추적이 시작됩니다.',
                   }
             }
           />
@@ -1316,6 +1344,8 @@ export default function RankMonitorClient() {
       )}
 
       {/* ── 등록 모달 ──────────────────────────────────────────────────── */}
+      {/* 쓰기 모달(등록·수정·삭제)은 열람 모드에서 그리지 않는다 */}
+      {!readOnly && (
       <Modal
         open={registerOpen}
         onClose={closeRegister}
@@ -1378,8 +1408,10 @@ export default function RankMonitorClient() {
           )}
         </div>
       </Modal>
+      )}
 
       {/* ── 설정 수정 모달 ─────────────────────────────────────────────── */}
+      {!readOnly && (
       <Modal
         open={editWatch !== null && editForm !== null}
         onClose={closeEdit}
@@ -1424,6 +1456,7 @@ export default function RankMonitorClient() {
           </div>
         )}
       </Modal>
+      )}
 
       {/* ── 상세(순위 추이) 모달 ────────────────────────────────────────── */}
       <Modal
@@ -1644,6 +1677,7 @@ export default function RankMonitorClient() {
       </Modal>
 
       {/* ── 삭제 확인 ──────────────────────────────────────────────────── */}
+      {!readOnly && (
       <Modal
         open={pendingDelete !== null}
         onClose={() => setPendingDelete(null)}
@@ -1673,6 +1707,7 @@ export default function RankMonitorClient() {
           </p>
         )}
       </Modal>
+      )}
     </div>
   );
 }

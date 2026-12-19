@@ -1,5 +1,10 @@
 /**
- * dev 의 기업 열람 — 대시보드에서 기업을 골라 그 기업의 리포트를 **읽기 전용**으로 본다.
+ * dev 의 기업 열람 — 업무 화면(대시보드·리포트 메일·순위 모니터링·관리자 화면)에서 기업을
+ * 골라 그 기업 데이터를 **읽기 전용**으로 본다. dev 는 기업을 고르지 않으면 업무 데이터를
+ * 볼 수 없다(백엔드가 400 — 예전의 "dev → sy" 과도기는 없앴다).
+ *
+ * 고른 기업은 주소의 ?company= 가 정한다. 왼쪽 메뉴와 상단 표시가 이 값을 다른 업무 화면으로
+ * 이어 준다(components/layout/Sidebar.tsx · ViewCompanyBar.tsx).
  *
  * 브라우저 → BFF → 백엔드로 이 헤더 하나가 고른 기업을 나른다. BFF 는 dev 세션일 때만
  * 백엔드로 넘기고(lib/server/bffProxy.ts), 백엔드는 열람마다 감사 로그를 남기며 데이터를
@@ -23,6 +28,40 @@ export function parsePeriodParam(value: string | undefined): { year: number; mon
 
 export function periodParam(year: number, month: number): string {
   return `${year}-${String(month).padStart(2, '0')}`;
+}
+
+/** 주소의 기업 값 — 양의 정수만 받는다 */
+export function parseCompanyParam(value: string | null | undefined): number | undefined {
+  if (value == null || !/^\d+$/.test(value)) return undefined;
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 ? id : undefined;
+}
+
+/** 서버 page 의 searchParams 에서 한 값 꺼내기 — 같은 이름이 여러 번이면 첫 값 */
+export function firstParam(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value[0] : value;
+}
+
+/**
+ * dev 가 기업을 골라 보는 업무 화면. 여기 없는 화면(크리에이티브 도구·dev 운영 화면·프로필)은
+ * 업무 데이터를 보지 않으므로 기업을 고르지 않는다.
+ */
+export const COMPANY_SCOPED_PATHS = [
+  '/dashboard',
+  '/report-email',
+  '/rank-monitor',
+  '/admin/periods',
+  '/admin/report-logs',
+  '/admin/ai-usage-logs',
+] as const;
+
+export function isCompanyScoped(pathname: string): boolean {
+  return COMPANY_SCOPED_PATHS.some((p) => pathname === p || pathname.startsWith(`${p}/`));
+}
+
+/** 업무 화면 주소에 고른 기업을 붙인다 — 기업이 없으면 그 화면의 기업 목록 */
+export function companyHref(path: string, companyId?: number): string {
+  return companyId == null ? path : `${path}?company=${companyId}`;
 }
 
 /** 대시보드 기업 열람 화면의 주소 — 기업 목록 / 리포트 목록 / 리포트 상세 */

@@ -22,7 +22,12 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.database import Base
 from app.core.security import ensure_company_access, get_current_user, get_db
-from app.core.tenant import VIEW_READ_ONLY_DETAIL, TenantContext, get_tenant_context
+from app.core.tenant import (
+    VIEW_COMPANY_REQUIRED_DETAIL,
+    VIEW_READ_ONLY_DETAIL,
+    TenantContext,
+    get_tenant_context,
+)
 from app.models.audit_log_model import AuditLog
 from app.models.company_model import Company
 from app.models.keyword_watch_model import KeywordWatch
@@ -396,14 +401,137 @@ def test_dev_view_allows_excel_download_but_not_email(client, actor, session_fac
     assert mailed.status_code == 403
 
 
-def test_dev_without_header_keeps_sy_writes(client, actor, session_factory):
-    """과도기 — 헤더 없는 dev 는 지금처럼 sy 로 간주하고 쓰기도 막지 않는다."""
+def test_dev_without_header_is_rejected_and_audited(client, actor, session_factory):
+    """dev 는 업무 데이터를 볼 기업을 반드시 고른다 — 헤더가 없으면 sy 로 간주하지 않고 400."""
     _make_dev(session_factory)
     actor.act_as(7)
+    read = client.get("/api/marketing/summary?year=2026&month=10")
+    assert read.status_code == 400 and read.json()["detail"] == VIEW_COMPANY_REQUIRED_DETAIL
+    # 예전엔 헤더 없는 dev 가 sy 데이터를 바꿀 수 있었다 — 이제 쓰기도 400, 데이터는 그대로
     assert client.delete(
         "/api/marketing/rows?report_date=2026-10-01&campaign_type=네이버"
-    ).status_code == 200
+    ).status_code == 400
+    assert client.get("/api/marketing/periods", headers={"X-Company-Id": " "}).status_code == 400
+    assert client.get("/api/marketing/periods", headers={"X-Company-Id": "abc"}).status_code == 400
+    assert client.get("/api/marketing/periods", headers={"X-Company-Id": "999"}).status_code == 404
+
     db = session_factory()
-    assert db.query(MarketingData).filter(MarketingData.company_id == 1).count() == 0
-    assert db.query(MarketingData).filter(MarketingData.company_id == 2).count() == 1
+    assert db.query(MarketingData).count() == 2
+    rejected = [
+        (a.detail["method"], a.detail["rejected"], a.target_id)
+        for a in db.query(AuditLog).filter(AuditLog.action == "data.view_as_dev").order_by(AuditLog.id)
+    ]
+    db.close()
+    # 기업을 못 정한 시도도 감사 로그에 남는다
+    assert rejected == [
+        ("GET", "no_header", ""),
+        ("DELETE", "no_header", ""),
+        ("GET", "no_header", ""),
+        ("GET", "bad_header", "abc"),
+        ("GET", "unknown_company", "999"),
+    ]
+
+
+# 기업 열람 중에도 받는 쓰기 엔드포인트 — 내려받기 작업 시작·취소뿐이다. 새 @view_safe 는
+# 그 엔드포인트가 정말 아무것도 바꾸지 않는지 확인한 뒤 여기에 추가한다.
+_VIEW_SAFE_WRITES = {
+    ("POST", "/api/marketing/export-db-task"),
+    ("DELETE", "/api/marketing/export-db-task/{task_id}"),
+}
+
+
+def _tenant_routes():
+    from fastapi.routing import APIRoute
+
+    from app.main import app as real_app
+
+    def uses_tenant(dependant) -> bool:
+        return any(
+            d.call is get_tenant_context or uses_tenant(d) for d in dependant.dependencies
+        )
+
+    for route in real_app.routes:
+        if isinstance(route, APIRoute) and uses_tenant(route.dependant):
+            for method in route.methods:
+                yield method, route.path, route.endpoint
+
+
+def test_every_tenant_write_is_blocked_while_viewing():
+    """업무 데이터의 모든 쓰기 엔드포인트는 기업 열람 중 403 — 순위 모니터링·리포트 메일·관리자 포함.
+
+    열람 차단은 엔드포인트마다가 아니라 테넌트 의존성 한 곳이 하므로, 여기서는 "@view_safe 로
+    열린 쓰기가 허용 목록뿐"인지와 "쓰기 엔드포인트가 테넌트 의존성을 거치는지"를 고정한다.
+    """
+    routes = list(_tenant_routes())
+    writes = {(m, p) for m, p, _ in routes if m not in {"GET", "HEAD", "OPTIONS"}}
+    opened = {(m, p) for m, p, e in routes if getattr(e, "_tenant_view_safe", False)}
+    assert opened == _VIEW_SAFE_WRITES
+    # 순위 모니터링·리포트 메일·관리자 화면의 쓰기가 실제로 테넌트 의존성 아래에 있다
+    for expected in [
+        ("POST", "/api/rank-monitor/watches"),
+        ("POST", "/api/rank-monitor/collect/run"),
+        ("POST", "/api/rank-monitor/alerts/run"),
+        ("POST", "/api/rank-monitor/snapshots/upload"),
+        ("POST", "/api/report-mail/send"),
+        ("POST", "/api/report-mail/preview"),
+        ("POST", "/api/admin/report-logs/{log_id}/resend"),
+        ("DELETE", "/api/admin/periods/{year}/{month}"),
+        ("PUT", "/api/admin/periods/{year}/{month}/budgets"),
+        ("PATCH", "/api/admin/ai-usage-logs/budget"),
+        ("POST", "/api/admin/users"),
+    ]:
+        assert expected in writes, expected
+
+
+def test_ai_budget_gates_are_on_the_right_side():
+    """개인 AI 도구는 테넌트 컨텍스트 밖, 기업 데이터로 AI 를 부르는 곳은 대상 기업 예산으로.
+
+    개인 도구에 테넌트 의존성이 다시 붙으면 dev 의 헤딩 추천·이미지 정제·업스케일이 전부 400 이
+    된다. 기업 데이터 쪽이 개인용 게이트로 돌아가면 dev 열람 중 남의 기업 대신 sy 예산을 본다.
+    """
+    from fastapi.routing import APIRoute
+
+    from app.core.ai_budget import require_ai_budget, require_tenant_ai_budget
+    from app.main import app as real_app
+
+    personal = ("/api/image-resize", "/api/image-filter", "/api/heading")
+    assert not {p for _, p, _ in _tenant_routes() if p.startswith(personal)}
+
+    def calls(dependant):
+        for d in dependant.dependencies:
+            yield d.call
+            yield from calls(d)
+
+    tenant_ai = {
+        ("POST", "/api/marketing/comment"),
+        ("POST", "/api/report-mail/preview"),
+        ("POST", "/api/report-mail/send"),
+        ("POST", "/api/report-mail/send/sync"),
+    }
+    seen = set()
+    for route in real_app.routes:
+        if not isinstance(route, APIRoute):
+            continue
+        used = set(calls(route.dependant))
+        for method in route.methods:
+            if (method, route.path) in tenant_ai:
+                seen.add((method, route.path))
+                assert require_tenant_ai_budget in used and require_ai_budget not in used
+            if route.path.startswith(personal) and require_tenant_ai_budget in used:
+                raise AssertionError(f"개인 도구가 기업 예산 게이트를 쓴다: {method} {route.path}")
+    assert seen == tenant_ai
+
+
+def test_personal_ai_tools_do_not_need_a_company(session_factory):
+    """헤딩 문구·이미지 정제·리사이즈는 업무 데이터가 아니다 — dev 도 기업을 고르지 않고 쓰고, sy 에 귀속한다."""
+    from app.core.ai_budget import require_ai_budget
+    from app.core.tenant import actor_company_id, get_actor_company_id
+
+    _make_dev(session_factory)
+    db = session_factory()
+    dev = db.get(User, 7)
+    assert actor_company_id(dev) == 1 and get_actor_company_id(dev) == 1
+    assert actor_company_id(db.get(User, 3)) == 2
+    require_ai_budget(db=db, company_id=get_actor_company_id(dev))  # 400·감사 없이 통과
+    assert db.query(AuditLog).count() == 0
     db.close()

@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchJson, NO_TIMEOUT, sendJson } from '@/lib/api/authFetch';
 import { formatCount, formatDateTime } from '@/lib/format';
 import { queryKeys } from '@/lib/queryKeys';
+import { viewCompanyHeaders } from '@/lib/viewCompany';
 import Alert from '@/components/ui/Alert';
 import Button from '@/components/ui/Button';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
@@ -39,7 +40,12 @@ function StatusBadge({ status }: { status: ReportLogStatus }) {
   );
 }
 
-export default function AdminReportLogsClient() {
+/**
+ * viewCompanyId — dev 가 고른 기업을 읽기 전용으로 볼 때만 넘어온다. 이때는 조회에 기업 헤더를
+ * 붙이고 재발송 버튼을 숨긴다(백엔드도 쓰기 요청을 403 으로 막는다).
+ */
+export default function AdminReportLogsClient({ viewCompanyId }: { viewCompanyId?: number }) {
+  const readOnly = viewCompanyId != null;
   const queryClient = useQueryClient();
   const { toast: pushToast } = useToast();
 
@@ -50,13 +56,13 @@ export default function AdminReportLogsClient() {
   const [resendTarget, setResendTarget] = useState<ReportLogItem | null>(null);
 
   const logsQuery = useQuery({
-    queryKey: queryKeys.adminReportLogs(statusFilter, offset),
+    queryKey: queryKeys.adminReportLogs(statusFilter, offset, viewCompanyId),
     queryFn: () => {
       const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(offset) });
       if (statusFilter) params.set('status', statusFilter);
       return fetchJson<ReportLogListResponse>(
         `/api/admin/report-logs?${params.toString()}`,
-        undefined,
+        { headers: viewCompanyHeaders(viewCompanyId) },
         '발송 이력 조회 실패',
       );
     },
@@ -94,7 +100,7 @@ export default function AdminReportLogsClient() {
   const error = logsQuery.error;
   const resendingId = resend.isPending ? resend.variables.id : null;
 
-  const columns: Column<ReportLogItem>[] = [
+  const allColumns: Column<ReportLogItem>[] = [
     {
       header: '시각',
       primary: true,
@@ -150,6 +156,8 @@ export default function AdminReportLogsClient() {
         ) : null,
     },
   ];
+  // 열람 중에는 재발송을 할 수 없으니 작업 열을 통째로 뺀다 — 열 순서가 바뀌어도 이름으로 고른다
+  const columns = readOnly ? allColumns.filter((c) => c.header !== '작업') : allColumns;
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
@@ -157,7 +165,9 @@ export default function AdminReportLogsClient() {
         <h1 className="text-xl font-bold text-fg">리포트 발송 로그</h1>
         <p className="mt-1 text-sm text-fg-subtle">
           리포트 메일은 백그라운드로 발송되어 실패해도 화면에 바로 드러나지 않습니다.
-          여기서 결과를 확인하고, 실패한 건은 같은 조건으로 다시 보낼 수 있습니다.
+          {readOnly
+            ? ' 여기서 발송 결과와 실패 사유를 확인할 수 있습니다.'
+            : ' 여기서 결과를 확인하고, 실패한 건은 같은 조건으로 다시 보낼 수 있습니다.'}
         </p>
       </div>
 
@@ -204,9 +214,11 @@ export default function AdminReportLogsClient() {
 
       {logs && logs.length > 0 && (
         <>
-          <p className="text-xs text-fg-subtle">
-            재발송은 원래 실패 기록을 고쳐 쓰지 않고 새 시도로 남습니다 — 언제 무엇이 실패했는지가 이력에 그대로 보존됩니다.
-          </p>
+          {!readOnly && (
+            <p className="text-xs text-fg-subtle">
+              재발송은 원래 실패 기록을 고쳐 쓰지 않고 새 시도로 남습니다 — 언제 무엇이 실패했는지가 이력에 그대로 보존됩니다.
+            </p>
+          )}
           <Pagination
             total={total}
             pageSize={PAGE_SIZE}

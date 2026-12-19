@@ -22,7 +22,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.core.ai_budget import require_ai_budget
+from app.core.ai_budget import require_tenant_ai_budget
 from app.core.database import SessionLocal
 from app.core.errors import server_error
 from app.core.feature_flags import CHANGE_FACTOR_FLAG, USUAL_RANGE_FLAG, is_feature_enabled
@@ -1058,7 +1058,7 @@ def _attach_usual_range(
                 )
 
 
-@router.post("/comment", dependencies=[Depends(require_ai_budget)])
+@router.post("/comment", dependencies=[Depends(require_tenant_ai_budget)])
 async def update_comment(
     year: int = Query(...),
     month: int = Query(...),

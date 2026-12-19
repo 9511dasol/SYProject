@@ -1,9 +1,11 @@
 'use client';
 
+import { Suspense } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useSearchParams } from 'next/navigation';
 import { NAV_GROUPS } from '@/config/navigation';
-import type { NavBadge, NavItem } from '@/types/navigation';
+import type { NavBadge, NavGroup, NavItem } from '@/types/navigation';
+import { companyHref, isCompanyScoped, parseCompanyParam } from '@/lib/viewCompany';
 import { useSession } from 'next-auth/react';
 import SidebarProfile from '@/components/layout/SidebarProfile';
 
@@ -38,10 +40,13 @@ function NavItemRow({
   item,
   pathname,
   onClose,
+  viewCompanyId,
 }: {
   item: NavItem;
   pathname: string;
   onClose: () => void;
+  /** dev 가 보고 있는 기업 — 업무 화면 링크에 이어 붙인다 */
+  viewCompanyId?: number;
 }) {
   const isActive = pathname === item.href || pathname.startsWith(`${item.href}/`);
 
@@ -65,7 +70,7 @@ function NavItemRow({
 
   return (
     <Link
-      href={item.href}
+      href={viewCompanyId != null && isCompanyScoped(item.href) ? companyHref(item.href, viewCompanyId) : item.href}
       onClick={onClose}
       title={item.description}
       className={`group flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm transition-all duration-150
@@ -92,6 +97,52 @@ function NavItemRow({
   );
 }
 
+// ── 메뉴 목록 ─────────────────────────────────────────────────────────────────
+
+const DEV_HIDDEN_ITEMS = new Set(['admin-users']);
+
+function NavGroups({
+  groups,
+  pathname,
+  onClose,
+  viewCompanyId,
+}: {
+  groups: readonly NavGroup[];
+  pathname: string;
+  onClose: () => void;
+  viewCompanyId?: number;
+}) {
+  return (
+    <>
+      {groups.map((group) => (
+        <div key={group.id}>
+          {group.groupLabel && (
+            <p className="text-[10px] font-semibold uppercase tracking-widest text-fg-subtle px-3 mb-1.5">
+              {group.groupLabel}
+            </p>
+          )}
+          <ul className="space-y-0.5">
+            {group.items.map((item) => (
+              <li key={item.id}>
+                <NavItemRow item={item} pathname={pathname} onClose={onClose} viewCompanyId={viewCompanyId} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </>
+  );
+}
+
+/** dev 가 업무 화면에서 고른 기업(?company=)을 다른 업무 화면 링크로 이어 준다 */
+function NavGroupsWithCompany(props: { groups: readonly NavGroup[]; pathname: string; onClose: () => void }) {
+  const searchParams = useSearchParams();
+  const viewCompanyId = isCompanyScoped(props.pathname)
+    ? parseCompanyParam(searchParams.get('company'))
+    : undefined;
+  return <NavGroups {...props} viewCompanyId={viewCompanyId} />;
+}
+
 // ── 사이드바 ──────────────────────────────────────────────────────────────────
 
 export default function Sidebar({ open, onClose, collapsed, onCollapse }: SidebarProps) {
@@ -102,7 +153,10 @@ export default function Sidebar({ open, onClose, collapsed, onCollapse }: Sideba
     if (group.devOnly) return role === 'dev';
     if (group.adminOnly) return role === 'admin' || role === 'dev';
     return true;
-  });
+  }).map((group) =>
+    // dev 의 사용자 관리는 '전체 계정 관리'(기업별 관리 가능)가 맡는다 — 같은 기능을 두 곳에 두지 않는다
+    role === 'dev' ? { ...group, items: group.items.filter((i) => !DEV_HIDDEN_ITEMS.has(i.id)) } : group,
+  );
 
   return (
     <>
@@ -170,22 +224,14 @@ export default function Sidebar({ open, onClose, collapsed, onCollapse }: Sideba
 
         {/* 네비게이션 */}
         <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5 scrollbar-hide">
-          {visibleGroups.map((group) => (
-            <div key={group.id}>
-              {group.groupLabel && (
-                <p className="text-[10px] font-semibold uppercase tracking-widest text-fg-subtle px-3 mb-1.5">
-                  {group.groupLabel}
-                </p>
-              )}
-              <ul className="space-y-0.5">
-                {group.items.map((item) => (
-                  <li key={item.id}>
-                    <NavItemRow item={item} pathname={pathname} onClose={onClose} />
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ))}
+          {role === 'dev' ? (
+            // 주소(?company=)를 읽으므로 Suspense 안에 — 읽기 전에는 기업 없는 링크로 그린다
+            <Suspense fallback={<NavGroups groups={visibleGroups} pathname={pathname} onClose={onClose} />}>
+              <NavGroupsWithCompany groups={visibleGroups} pathname={pathname} onClose={onClose} />
+            </Suspense>
+          ) : (
+            <NavGroups groups={visibleGroups} pathname={pathname} onClose={onClose} />
+          )}
         </nav>
 
         {/* 하단 프로필 영역 */}

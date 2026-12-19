@@ -4,11 +4,17 @@
 기업은 오직 여기서 나온다:
 
 - admin/member/trial: 자기 소속 기업(current_user.company_id). 끝.
-- dev(무소속): 업무 데이터를 보려면 X-Company-Id 헤더로 대상 기업을 명시해야 하고,
-  그 열람은 감사 로그(data.view_as_dev)에 반드시 남는다 — 기획 확정 사항.
-  헤더로 고른 기업은 **읽기 전용**이다: 데이터를 바꾸는 요청(GET·HEAD 가 아닌 요청)은
-  403 으로 막는다. 같은 헤더가 쓰기 요청에 붙으면 남의 기업 데이터를 바꾸기 때문이다.
-  POST 지만 읽기만 하는 엔드포인트(엑셀 내려받기 작업 시작·취소)는 @view_safe 로 연다.
+- dev(무소속): 업무 데이터를 보려면 X-Company-Id 헤더로 대상 기업을 **반드시** 명시해야
+  하고(없으면 400 — 기업을 먼저 고른다), 그 열람은 감사 로그(data.view_as_dev)에 반드시
+  남는다 — 기획 확정 사항. 헤더로 고른 기업은 **읽기 전용**이다: 데이터를 바꾸는 요청
+  (GET·HEAD 가 아닌 요청)은 403 으로 막는다. 같은 헤더가 쓰기 요청에 붙으면 남의 기업
+  데이터를 바꾸기 때문이다. POST 지만 읽기만 하는 엔드포인트(엑셀 내려받기 작업
+  시작·취소)는 @view_safe 로 연다. 그래서 dev 는 업무 데이터를 어떤 기업 것이든 바꿀 수
+  없다 — 기업 데이터 변경은 그 기업 사용자가, 기업·사용자·예산 관리는 /api/dev/* 가 한다.
+
+업무 데이터가 아닌 **개인 도구**(헤딩 문구 추천·이미지 정제·리사이즈)는 이 모듈의
+테넌트 컨텍스트를 쓰지 않는다 — 기업을 고를 일이 없고 열람 감사도 필요 없다. 그 AI
+사용량·예산의 귀속 기업은 actor_company_id 가 정한다(dev 는 sy).
 
 크론·자동 발송 같은 시스템 경로는 사용자 토큰이 없으므로 이 모듈을 쓰지 않고,
 호출부가 company_id 를 명시적으로 든다 (과도기에는 SY_COMPANY_ID 고정 —
@@ -32,6 +38,8 @@ logger = logging.getLogger(__name__)
 
 # 마이그레이션 0012 가 시드한 첫 기업. 시스템 경로(크론·자동 발송)의 과도기 귀속처다.
 SY_COMPANY_ID = 1
+
+VIEW_COMPANY_REQUIRED_DETAIL = "볼 기업을 먼저 골라 주세요."
 
 # 기업 열람(dev + X-Company-Id) 중에도 받는 메서드 — 데이터를 바꾸지 않는 것만
 _VIEW_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -63,6 +71,21 @@ class TenantContext:
     @property
     def is_dev(self) -> bool:
         return self.user.role == "dev"
+
+
+def actor_company_id(user: User) -> int:
+    """개인 도구(AI 문구·이미지)의 사용량·예산 귀속 기업 — 업무 데이터 접근 범위가 아니다.
+
+    소속 기업이 있으면 그 기업, 무소속 dev 는 sy(플랫폼 운영사)로 귀속한다. dev 가
+    기업을 골라 보는 중(X-Company-Id)이어도 무시한다 — 열람은 읽기 전용이라 남의 기업
+    예산을 쓸 일이 없다.
+    """
+    return user.company_id if user.company_id is not None else SY_COMPANY_ID
+
+
+def get_actor_company_id(current_user: User = Depends(get_current_user)) -> int:
+    """actor_company_id 의 의존성 형태 — 감사 로그·열람 차단 없음."""
+    return actor_company_id(current_user)
 
 
 def log_audit(
@@ -113,23 +136,39 @@ def get_tenant_context(
         # CHECK 제약(dev 만 NULL)상 여기서 company_id 는 항상 존재한다.
         return TenantContext(user=current_user, company_id=current_user.company_id)
 
-    is_view = bool(x_company_id)
-    if not is_view:
-        # 과도기: 헤더 없는 dev 요청을 sy 로 간주한다 — 기업 열람 화면(대시보드)만
-        # 헤더를 보내고, 다른 화면(순위 모니터링·관리자 화면 등)은 아직 보내지 않는다.
-        # 열람 감사는 아래에서 동일하게 남는다. 화면이 모두 헤더를 보내면 "헤더 필수"로 조인다.
-        company_id = SY_COMPANY_ID
-    else:
-        try:
-            company_id = int(x_company_id)
-        except ValueError:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST, detail="X-Company-Id 가 올바르지 않습니다."
-            ) from None
+    def reject(code: int, detail: str, reason: str, target: str = "") -> HTTPException:
+        # 기업을 못 정한 dev 요청도 시도 자체를 남긴다 — 감사 로그가 열람의 단일 기록이다.
+        log_audit(
+            db,
+            actor=current_user,
+            action="data.view_as_dev",
+            target_type="company",
+            target_id=target,
+            detail={
+                "method": request.method,
+                "path": request.url.path,
+                "via_header": bool(x_company_id),
+                "rejected": reason,
+            },
+        )
+        return HTTPException(status_code=code, detail=detail)
+
+    # dev 는 업무 데이터를 볼 기업을 반드시 헤더로 고른다 — 예전의 "헤더 없으면 sy" 과도기는
+    # 모든 업무 화면이 기업을 고르게 되면서 없앴다(2026-12-19).
+    raw = (x_company_id or "").strip()
+    if not raw:
+        raise reject(status.HTTP_400_BAD_REQUEST, VIEW_COMPANY_REQUIRED_DETAIL, "no_header")
+    try:
+        company_id = int(raw)
+    except ValueError:
+        raise reject(
+            status.HTTP_400_BAD_REQUEST, "X-Company-Id 가 올바르지 않습니다.", "bad_header", raw[:32]
+        ) from None
 
     company = db.get(Company, company_id)
     if company is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="기업을 찾을 수 없습니다.")
+        raise reject(status.HTTP_404_NOT_FOUND, "기업을 찾을 수 없습니다.", "unknown_company", str(company_id))
+    is_view = True
 
     endpoint = request.scope.get("endpoint")
     blocked = (
@@ -150,7 +189,7 @@ def get_tenant_context(
         detail={
             "method": request.method,
             "path": request.url.path,
-            "via_header": is_view,
+            "via_header": True,
             **({"blocked": True} if blocked else {}),
         },
     )

@@ -160,3 +160,14 @@ def test_blank_query_behaves_like_no_query(db):
 
     repo = HeadingSuggestionRepository(db)
     assert repo.count_for_user(1, q="") == repo.count_for_user(1, q=None) == 1
+
+
+def test_dev_creation_is_attributed_to_sy(db):
+    """무소속 dev 의 새 생성도 기업을 갖는다 — 0015 가 server_default 를 지워, 예전엔 NOT NULL 로 500 이 났다."""
+    from app.models.user_model import User
+
+    dev = User(id=7, email="dev@dev.com", role="dev", company_id=None)
+    member = User(id=8, email="m@b.com", role="member", company_id=2)
+    repo = HeadingSuggestionRepository(db)
+    assert repo.create(user=dev, image_filename="a.jpg", headings=_HEADINGS).company_id == 1
+    assert repo.create(user=member, image_filename="b.jpg", headings=_HEADINGS).company_id == 2
