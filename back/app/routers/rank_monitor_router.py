@@ -34,6 +34,7 @@ from app.schemas.rank_monitor_schema import (
     SnapshotUploadResponse,
     WatchBulkCreateRequest,
     WatchBulkCreateResponse,
+    WatchCreateItem,
     WatchCreateResult,
     WatchDeleteResponse,
     WatchHistoryResponse,
@@ -43,13 +44,14 @@ from app.schemas.rank_monitor_schema import (
 )
 from app.core.settings import settings
 from app.services.rank.alert_factory import run_rank_alerts
-from app.services.rank.base import RankProviderError, normalize_keyword
+from app.services.rank.base import RankProviderError
 from app.services.rank.bid_estimate import MAX_POSITION, BidEstimateService
 from app.services.rank.collector import collect_ranks
 from app.services.rank.credentials import naver_unavailable_reason
 from app.services.rank.keyword_insight import KeywordInsightService
 from app.services.rank.naver_client import error_message
 from app.services.rank.report_parser import RankReportParseError, parse_rank_report
+from app.services.rank.watch_registration import register_watches
 from app.services.insight.tolerance import AUTO_TOLERANCE_MAX, AUTO_TOLERANCE_MIN
 from app.services.rank_monitor_service import (
     AUTO_FALLBACK_TOLERANCE,
@@ -159,6 +161,22 @@ def _evaluate_alerts(db: Session, company_id: int) -> AlertSummary:
         return AlertSummary(skipped_reason=f"알림 평가 실패: {exc}")
 
 
+def _watch_create_result(
+    item: WatchCreateItem, watch: KeywordWatch | None
+) -> WatchCreateResult:
+    """등록 결과 한 행 — watch 가 None 이면 중복으로 건너뛴 것이다. id 는 flush 뒤에 채운다."""
+    if watch is None:
+        return WatchCreateResult(
+            keyword=item.keyword,
+            device=item.device,
+            status="skipped",
+            reason="이미 등록된 키워드입니다.",
+        )
+    return WatchCreateResult(
+        keyword=item.keyword, device=item.device, status="created"
+    )
+
+
 @router.post("/watches", response_model=WatchBulkCreateResponse)
 def create_watches(
     payload: WatchBulkCreateRequest,
@@ -171,52 +189,21 @@ def create_watches(
     "몇 번째가 왜 안 됐는지"가 필요하지, 전부 되돌리고 다시 올리는 게 아니다.
     """
     user = ctx.user
-    repo = KeywordWatchRepository(db, ctx.company_id)
-    existing = repo.existing_pairs()
-    results: list[WatchCreateResult] = []
-    pending: list[tuple[WatchCreateResult, KeywordWatch]] = []  # commit 후 id 를 채운다
-
-    for item in payload.items:
-        # 띄어쓰기·대소문자만 다른 키워드는 적재 때 같은 것으로 매칭되므로 같은 것으로 센다.
-        pair = (normalize_keyword(item.keyword), item.device)
-        if pair in existing:
-            results.append(
-                WatchCreateResult(
-                    keyword=item.keyword,
-                    device=item.device,
-                    status="skipped",
-                    reason="이미 등록된 키워드입니다.",
-                )
-            )
-            continue
-        watch = repo.add(
-            KeywordWatch(
-                company_id=ctx.company_id,
-                keyword=item.keyword,
-                device=item.device,
-                target_rank=item.target_rank,
-                tolerance=item.tolerance,
-                tolerance_mode=item.tolerance_mode,
-                breaches_required=item.breaches_required,
-                cooldown_hours=item.cooldown_hours,
-                alert_on_no_impression=item.alert_on_no_impression,
-                color_tag=item.color_tag,
-                created_by=user.id,
-            )
-        )
-        existing.add(pair)  # 같은 요청 안의 중복도 걸러야 한다
-        result = WatchCreateResult(
-            keyword=item.keyword, device=item.device, status="created"
-        )
-        results.append(result)
-        pending.append((result, watch))
+    watches = register_watches(
+        db, payload.items, company_id=ctx.company_id, created_by=user.id
+    )
+    results = [
+        _watch_create_result(item, watch)
+        for item, watch in zip(payload.items, watches)
+    ]
 
     try:
         # id 는 commit 전에 읽는다. commit 뒤에 읽으면 expire_on_commit 때문에
         # 행마다 새로 SELECT 가 나가 500건 등록이 500번 왕복이 된다.
         db.flush()
-        for result, watch in pending:
-            result.id = watch.id
+        for result, watch in zip(results, watches):
+            if watch is not None:
+                result.id = watch.id
         db.commit()
     except Exception as exc:
         db.rollback()

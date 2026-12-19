@@ -5,7 +5,7 @@
 - 일시정지된 감시는 기록은 남되 판정은 멈춘다.
 """
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 from sqlalchemy import create_engine
@@ -194,3 +194,27 @@ def test_keyword_matching_ignores_spacing(db):
     summary = ingest_observations(db, [_obs(keyword="마케팅자동화")], stat_date=D0)
     db.commit()
     assert summary.matched_watches == 1
+
+
+def test_watch_without_data_is_marked_checked_only_when_active(db):
+    # 데이터가 없는 활성 감시도 "확인함"으로 남고, 일시정지 감시는 보고에서 빠진다.
+    active = _watch(db, keyword="활성키워드")
+    paused = _watch(db, keyword="정지키워드", status="paused")
+    summary = ingest_observations(db, [_obs(keyword="다른키워드")], stat_date=D0)
+    assert summary.watches_no_data == ["활성키워드"]
+    assert active.last_checked_at is not None
+    assert paused.last_checked_at is None
+
+
+def test_reingest_refreshes_collected_at(db):
+    _watch(db)
+    ingest_observations(db, [_obs(avg_rank=5.0)], stat_date=D0)
+    db.commit()
+    snap = db.query(KeywordRankSnapshot).one()
+    old = datetime(2000, 1, 1)
+    snap.collected_at = old
+    db.commit()
+    ingest_observations(db, [_obs(avg_rank=6.0)], stat_date=D0)
+    db.commit()
+    db.refresh(snap)
+    assert snap.collected_at.replace(tzinfo=None) > old

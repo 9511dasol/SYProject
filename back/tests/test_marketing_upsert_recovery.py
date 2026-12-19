@@ -213,3 +213,79 @@ def test_successful_upsert_still_overwrites(sqlite_engine):
     assert len(rows) == 1
     assert rows[0]["impressions"] == 1
     assert rows[0]["cost"] == pytest.approx(1.0)
+
+
+def _one_day(impressions: int = 1) -> dict:
+    return {"구글SA": pd.DataFrame([{
+        "date": EXISTING["report_date"],
+        "impressions": impressions, "clicks": 1, "cost": 1.0,
+        "total_conv": 1, "revenue": 1.0, "signup": 1.0, "purchase": 1.0, "apply": 1.0,
+    }])}
+
+
+def _fail_snapshot(monkeypatch) -> None:
+    def _raise(undo_id, rows, company_id):
+        raise RuntimeError("스냅샷 저장 실패 재현")
+
+    monkeypatch.setattr(marketing_repo, "_save_undo_snapshot", _raise)
+
+
+def test_overwrite_reports_updated_dates_and_a_snapshot_id(sqlite_engine):
+    _seed(sqlite_engine)
+
+    saved, diff, undo_id = MarketingRepository(None, 1).save_from_kpis(_one_day())
+
+    assert saved == 1
+    assert diff == {"구글SA": {"added": [], "updated": ["2026-07-01"]}}
+    assert sqlite_engine.snapshots[undo_id][0]["impressions"] == 951
+
+
+def test_snapshot_failure_with_existing_rows_aborts_before_deleting(sqlite_engine, monkeypatch, caplog):
+    """덮어쓸 행이 있는데 스냅샷을 못 남기면 아무것도 지우지 않고 그 예외를 그대로 올린다."""
+    _seed(sqlite_engine)
+    _fail_snapshot(monkeypatch)
+    inserted = []
+    monkeypatch.setattr(marketing_repo, "_insert_chunk", lambda df_chunk: inserted.append(df_chunk))
+
+    with caplog.at_level("ERROR", logger=marketing_repo.__name__):
+        with pytest.raises(RuntimeError, match="스냅샷 저장 실패 재현"):
+            MarketingRepository(None, 1).save_from_kpis(_one_day())
+
+    assert inserted == []
+    rows = _rows(sqlite_engine)
+    assert len(rows) == 1 and rows[0]["impressions"] == 951
+    assert "업서트를 중단합니다" in caplog.text
+
+
+def test_snapshot_failure_without_existing_rows_still_saves(sqlite_engine, monkeypatch, caplog):
+    """잃을 기존 행이 없으면 스냅샷 실패는 업로드를 막지 않고 undo_id 만 비운다."""
+    _fail_snapshot(monkeypatch)
+
+    with caplog.at_level("ERROR", logger=marketing_repo.__name__):
+        saved, diff, undo_id = MarketingRepository(None, 1).save_from_kpis(_one_day())
+
+    assert (saved, undo_id) == (1, "")
+    assert diff == {"구글SA": {"added": ["2026-07-01"], "updated": []}}
+    assert _rows(sqlite_engine)[0]["impressions"] == 1
+    assert "업로드는 계속합니다" in caplog.text
+
+
+def test_failed_recovery_still_raises_the_original_error(sqlite_engine, monkeypatch, caplog):
+    """복구(_rewrite_rows)까지 실패해도 올라가는 것은 원래 쓰기 오류다."""
+    _seed(sqlite_engine)
+
+    def _insert_fails(df_chunk):
+        raise RuntimeError("원래 쓰기 오류")
+
+    def _rewrite_fails(rows, clear_combos=None, *, company_id):
+        raise ValueError("복구 오류")
+
+    monkeypatch.setattr(marketing_repo, "_insert_chunk", _insert_fails)
+    monkeypatch.setattr(marketing_repo, "_rewrite_rows", _rewrite_fails)
+
+    with caplog.at_level("ERROR", logger=marketing_repo.__name__):
+        with pytest.raises(RuntimeError, match="원래 쓰기 오류"):
+            MarketingRepository(None, 1).save_from_kpis(_one_day())
+
+    assert "스냅샷(undo_id=" in caplog.text
+    assert "수동 복구가 필요합니다" in caplog.text

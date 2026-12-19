@@ -337,7 +337,7 @@ back/
 │   │   ├── analysis_service.py       KPI 집계 · 추세 판정
 │   │   ├── comment_service.py        프롬프트 렌더 + LLM 호출
 │   │   ├── report_orchestrator.py    분석→코멘트→HTML→발송 파이프라인
-│   │   ├── rank/                     순위 모니터링 — performance(성과 요약·추이) · judgement(목표 이탈 판정) · ingest(관측값 적재) · collector · alert_engine
+│   │   ├── rank/                     순위 모니터링 — performance(성과 요약·추이) · judgement(목표 이탈 판정) · ingest(관측값 적재) · watch_registration(감시 대량 등록) · collector · alert_engine
 │   │   ├── rank_monitor_service.py   예전 import 경로용 재노출 모듈(본체는 rank/)
 │   │   ├── marketing_csv.py          CSV 판독 · 형식(매체) 판별 · 기간 추출
 │   │   ├── marketing_service.py      KPI 계산 · 저장 흐름

@@ -118,6 +118,91 @@ def test_cooldown_hours_is_persisted(client, db):
     assert client.get("/api/rank-monitor/watches").json()["items"][0]["cooldown_hours"] == 1
 
 
+def test_created_rows_carry_their_own_ids_in_request_order(client, db):
+    res = client.post(
+        "/api/rank-monitor/watches",
+        json={"items": [
+            {"keyword": "가", "device": "pc", "target_rank": 2.0, "tolerance": 1.0,
+             "breaches_required": 3, "alert_on_no_impression": False, "color_tag": "red"},
+            {"keyword": "가", "device": "pc"},  # 같은 요청 안의 중복
+            {"keyword": "나"},
+        ]},
+    )
+    body = res.json()
+    assert body["errors"] == 0
+    by_keyword = {w.keyword: w for w in db.query(KeywordWatch).all()}
+    assert [r["id"] for r in body["results"]] == [by_keyword["가"].id, None, by_keyword["나"].id]
+    assert body["results"][1] == {
+        "keyword": "가", "device": "pc", "status": "skipped",
+        "reason": "이미 등록된 키워드입니다.", "id": None,
+    }
+    first = by_keyword["가"]
+    assert (first.company_id, first.created_by) == (1, 1)
+    assert (first.target_rank, first.tolerance, first.breaches_required) == (2.0, 1.0, 3)
+    assert (first.alert_on_no_impression, first.color_tag) == (False, "red")
+
+
+def test_failed_commit_rolls_back_and_returns_500(client, db, monkeypatch, caplog):
+    def _boom():
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(db, "commit", _boom)
+    res = client.post(
+        "/api/rank-monitor/watches",
+        json={"items": [{"keyword": "마케팅자동화"}, {"keyword": "리포트자동화"}]},
+    )
+    assert res.status_code == 500
+    assert res.json()["detail"] == "등록하지 못했습니다. 잠시 후 다시 시도해 주세요."
+    assert "감시 키워드 등록 실패 (2건 요청)" in caplog.text
+    monkeypatch.undo()
+    assert db.query(KeywordWatch).count() == 0  # flush 된 행도 되돌린다
+
+
+def test_failed_flush_rolls_back_and_returns_500(client, db, monkeypatch, caplog):
+    # flush(새 행 id 채우기)는 try 안에 있다 — 실패하면 라우터가 되돌리고 500 문구를 준다.
+    rolled_back = []
+    real_rollback = db.rollback
+    real_flush = db.flush
+
+    def _boom(*args, **kwargs):
+        if db.new:  # 기능 플래그 조회 때의 autoflush(추가된 행 없음)는 그대로 둔다
+            raise RuntimeError("db down")
+        real_flush(*args, **kwargs)
+
+    def _rollback():
+        rolled_back.append(True)
+        real_rollback()
+
+    monkeypatch.setattr(db, "flush", _boom)
+    monkeypatch.setattr(db, "rollback", _rollback)
+    res = client.post(
+        "/api/rank-monitor/watches", json={"items": [{"keyword": "마케팅자동화"}]}
+    )
+    assert res.status_code == 500
+    assert res.json()["detail"] == "등록하지 못했습니다. 잠시 후 다시 시도해 주세요."
+    assert "감시 키워드 등록 실패 (1건 요청)" in caplog.text
+    assert rolled_back == [True]
+
+
+def test_duplicate_lookup_failure_is_not_handled_by_router(client, db, monkeypatch, caplog):
+    # 중복 조회(existing_pairs)는 try 밖이다 — 라우터의 rollback·실패 로그를 거치지 않고
+    # 예외가 그대로 올라간다(운영에서는 전역 핸들러가 500 으로 바꾼다).
+    from app.repositories.keyword_watch_repo import KeywordWatchRepository
+
+    rolled_back = []
+
+    def _boom(self):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(KeywordWatchRepository, "existing_pairs", _boom)
+    monkeypatch.setattr(db, "rollback", lambda: rolled_back.append(True))
+    with pytest.raises(RuntimeError, match="db down"):
+        client.post(
+            "/api/rank-monitor/watches", json={"items": [{"keyword": "마케팅자동화"}]}
+        )
+    assert "감시 키워드 등록 실패" not in caplog.text
+    assert rolled_back == []
+
 # ── 목록·수정·삭제 ─────────────────────────────────────────────────────────────
 
 

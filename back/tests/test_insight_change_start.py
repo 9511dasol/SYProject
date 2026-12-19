@@ -13,7 +13,6 @@ from datetime import date, timedelta
 import pytest
 
 from app.services.analysis_service import (
-    _zero_fill,
     ChangeBreakdown,
     MediaKPI,
     attach_change_starts,
@@ -23,6 +22,7 @@ from app.services.analysis_service import (
 from app.services.insight.change_start import (
     ChangeStart,
     DailyMetrics,
+    _zero_fill,
     find_change_start,
 )
 from app.services.insight.decomposition import Factor

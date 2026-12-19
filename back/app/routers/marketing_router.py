@@ -1124,18 +1124,9 @@ def delete_row(
     ctx: TenantContext = Depends(get_tenant_context),
 ) -> dict:
     """단일 행 삭제 — (report_date, campaign_type) 기준, 자기 기업 행만"""
-    from sqlalchemy import text as _text
-    from app.core.database import engine as _engine
     try:
-        with _interactive_write(ctx.company_id), _engine.begin() as conn:
-            result = conn.execute(
-                _text(
-                    "DELETE FROM marketing_data "
-                    "WHERE report_date = :d AND campaign_type = :c AND company_id = :cid"
-                ),
-                {"d": report_date, "c": campaign_type, "cid": ctx.company_id},
-            )
-        deleted = result.rowcount
+        with _interactive_write(ctx.company_id):
+            deleted = MarketingRepository(None, ctx.company_id).delete_row(report_date, campaign_type)
         if deleted == 0:
             raise HTTPException(status_code=404, detail="삭제할 행을 찾을 수 없습니다.")
         return {"deleted": deleted, "message": "삭제되었습니다."}

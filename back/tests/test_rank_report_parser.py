@@ -193,3 +193,15 @@ def test_keyword_literally_named_like_a_header_survives():
     obs = parse_rank_report(_csv_bytes(csv), "report.csv", STAT_DATE)
     assert [o.keyword for o in obs] == ["키워드"]
     assert obs[0].avg_rank == 2.0
+
+
+def test_first_column_wins_when_a_role_label_repeats():
+    # 같은 역할의 라벨이 두 번 나오면(변형 라벨 포함) 앞 컬럼을 쓴다.
+    csv = (
+        "키워드,노출수,클릭수,평균노출순위,평균순위,노출,키워드\n"
+        "마케팅자동화,100,5,2.0,9.0,999,다른키워드\n"
+    )
+    [obs] = parse_rank_report(_csv_bytes(csv), "report.csv", STAT_DATE)
+    assert obs.keyword == "마케팅자동화"
+    assert obs.avg_rank == 2.0
+    assert obs.impressions == 100

@@ -104,6 +104,56 @@ def _fill_missing_conv_columns(daily: pd.DataFrame) -> pd.DataFrame:
     return daily.fillna(0)
 
 
+def _naver_conv_column(df: pd.DataFrame, prefix: str, name: str) -> pd.Series:
+    """평탄화된 네이버 전환 피벗 컬럼('총 전환수_구매완료' 등). 없으면 0(float)."""
+    key = f"{prefix}_{name}"
+    return df[key] if key in df.columns else pd.Series(0, index=df.index, dtype=float)
+
+
+def _add_naver_conv_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """피벗 컬럼에서 purchase/signup/apply/revenue 를 뽑아 덧붙인다."""
+    df["purchase"] = _naver_conv_column(df, "총 전환수", "구매완료")
+    df["signup"] = _naver_conv_column(df, "총 전환수", "회원가입")
+    df["apply"] = _naver_conv_column(df, "총 전환수", "신청 완료")
+    df["revenue"] = _naver_conv_column(df, "총 전환매출액(원)", "구매완료")
+    return df
+
+
+def _naver_conv_daily(c: pd.DataFrame) -> pd.DataFrame:
+    """date 가 채워진 네이버 전환 행 → 날짜별 피벗.
+
+    평탄화된 원본 피벗 컬럼('총 전환수_구매완료' 등)은 그대로 두고
+    purchase/signup/apply/revenue 를 덧붙인다.
+    """
+    pivot = (
+        c.pivot_table(
+            index="date",
+            columns="전환 유형",
+            values=["총 전환수", "총 전환매출액(원)"],
+            aggfunc="sum",
+            fill_value=0,
+        )
+        .reset_index()
+    )
+    pivot.columns = [
+        "_".join(filter(None, map(str, col))).strip() for col in pivot.columns
+    ]
+    return _add_naver_conv_columns(pivot)
+
+
+def _fill_no_conv_kpis(daily: pd.DataFrame) -> pd.DataFrame:
+    """전환 정보가 없는 매체(카카오·미분류) 공용 꼬리 — 전환 컬럼 0, ctr/cpc, 전환율·전환단가 0."""
+    for col in ("signup", "purchase", "revenue", "total_conv", "apply"):
+        daily[col] = 0.0
+    c_imp = daily["impressions"].replace(0, float("nan"))
+    c_clk = daily["clicks"].replace(0, float("nan"))
+    daily["ctr"] = (daily["clicks"] / c_imp).fillna(0)
+    daily["cpc"] = (daily["cost"] / c_clk).fillna(0)
+    daily["conv_rate"] = 0.0
+    daily["conv_cost"] = 0.0
+    return daily
+
+
 class MarketingService:
     def __init__(self, repo: MarketingRepository):
         self.repo = repo
@@ -122,20 +172,13 @@ class MarketingService:
         df = df.copy()
         df["date"] = df["시작일"].apply(_to_date)
         for col in ("노출수", "클릭수", "비용"):
-            df[col] = pd.to_numeric(df[col].astype(str).str.replace(",", ""), errors="coerce").fillna(0)
+            df[col] = _to_number(df[col])
         daily = (
             df.groupby("date", as_index=False)
             .agg(impressions=("노출수", "sum"), clicks=("클릭수", "sum"), cost=("비용", "sum"))
         )
-        for col in ("signup", "purchase", "revenue", "total_conv", "apply"):
-            daily[col] = 0.0
-        c_imp = daily["impressions"].replace(0, float("nan"))
-        c_clk = daily["clicks"].replace(0, float("nan"))
+        daily = _fill_no_conv_kpis(daily)
         c_cst = daily["cost"].replace(0, float("nan"))
-        daily["ctr"] = (daily["clicks"] / c_imp).fillna(0)
-        daily["cpc"] = (daily["cost"] / c_clk).fillna(0)
-        daily["conv_rate"] = 0.0
-        daily["conv_cost"] = 0.0
         daily["roas"] = (daily["cost"] / c_cst).fillna(0)  # ROAS=0 since revenue=0
         daily = daily.fillna(0)
         return {"카카오SA": daily}
@@ -149,23 +192,16 @@ class MarketingService:
         leftover["date"] = leftover["일별"].apply(_to_date)
         cost_col = next((c for c in ("총비용", "비용") if c in leftover.columns), None)
         for col in ("노출수", "클릭수"):
-            leftover[col] = pd.to_numeric(leftover[col].astype(str).str.replace(",", ""), errors="coerce").fillna(0)
+            leftover[col] = _to_number(leftover[col])
         if cost_col:
-            leftover[cost_col] = pd.to_numeric(leftover[cost_col].astype(str).str.replace(",", ""), errors="coerce").fillna(0)
+            leftover[cost_col] = _to_number(leftover[cost_col])
         agg: dict = {"impressions": ("노출수", "sum"), "clicks": ("클릭수", "sum")}
         if cost_col:
             agg["cost"] = (cost_col, "sum")
         daily = leftover.groupby("date", as_index=False).agg(**agg).fillna(0)
         if "cost" not in daily.columns:
             daily["cost"] = 0.0
-        for col in ("signup", "purchase", "revenue", "total_conv", "apply"):
-            daily[col] = 0.0
-        c_imp = daily["impressions"].replace(0, float("nan"))
-        c_clk = daily["clicks"].replace(0, float("nan"))
-        daily["ctr"] = (daily["clicks"] / c_imp).fillna(0)
-        daily["cpc"] = (daily["cost"] / c_clk).fillna(0)
-        daily["conv_rate"] = 0.0
-        daily["conv_cost"] = 0.0
+        daily = _fill_no_conv_kpis(daily)
         daily["roas"] = 0.0
         return {"카카오SA": daily.fillna(0)}
 
@@ -210,31 +246,12 @@ class MarketingService:
             c = df_conv[df_conv["캠페인유형"] == campaign_type].copy()
             if not c.empty:
                 c["date"] = c["일별"].apply(_to_date)
-                pivot = (
-                    c.pivot_table(
-                        index="date",
-                        columns="전환 유형",
-                        values=["총 전환수", "총 전환매출액(원)"],
-                        aggfunc="sum",
-                        fill_value=0,
-                    )
-                    .reset_index()
-                )
-                pivot.columns = [
-                    "_".join(filter(None, map(str, col))).strip()
-                    for col in pivot.columns
-                ]
-                daily = daily.merge(pivot, on="date", how="left").fillna(0)
+                # left 조인 — 매체에 없는 날짜의 네이버 전환은 버린다.
+                daily = daily.merge(_naver_conv_daily(c), on="date", how="left").fillna(0)
+                return self._compute_kpi_ratios(daily)
 
-        def _col(prefix: str, name: str) -> pd.Series:
-            key = f"{prefix}_{name}"
-            return daily[key] if key in daily.columns else pd.Series(0, index=daily.index, dtype=float)
-
-        daily["purchase"] = _col("총 전환수", "구매완료")
-        daily["signup"] = _col("총 전환수", "회원가입")
-        daily["apply"] = _col("총 전환수", "신청 완료")
-        daily["revenue"] = _col("총 전환매출액(원)", "구매완료")
-        return self._compute_kpi_ratios(daily)
+        # 전환이 없거나 그 캠페인유형 행이 비었으면 네 컬럼을 0(float)으로 채운다
+        return self._compute_kpi_ratios(_add_naver_conv_columns(daily))
 
     def _calc_google_kpis(
         self,
@@ -338,28 +355,7 @@ class MarketingService:
             c = df[df["캠페인유형"] == campaign_type].copy()
             if c.empty:
                 continue
-            pivot = (
-                c.pivot_table(
-                    index="date",
-                    columns="전환 유형",
-                    values=["총 전환수", "총 전환매출액(원)"],
-                    aggfunc="sum",
-                    fill_value=0,
-                )
-                .reset_index()
-            )
-            pivot.columns = [
-                "_".join(filter(None, map(str, col))).strip() for col in pivot.columns
-            ]
-
-            def _col(prefix: str, name: str) -> pd.Series:
-                key = f"{prefix}_{name}"
-                return pivot[key] if key in pivot.columns else pd.Series(0, index=pivot.index, dtype=float)
-
-            pivot["purchase"] = _col("총 전환수", "구매완료")
-            pivot["signup"] = _col("총 전환수", "회원가입")
-            pivot["apply"] = _col("총 전환수", "신청 완료")
-            pivot["revenue"] = _col("총 전환매출액(원)", "구매완료")
+            pivot = _naver_conv_daily(c)
             pivot["impressions"] = 0.0
             pivot["clicks"] = 0.0
             pivot["cost"] = 0.0

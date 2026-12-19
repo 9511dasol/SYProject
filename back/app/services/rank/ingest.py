@@ -71,6 +71,88 @@ def _rows_for_watch(
     return matched or [r for r in rows if r.device == "all"]
 
 
+def _match_watches(
+    watches: list[KeywordWatch],
+    by_keyword: dict[str, list[RankObservation]],
+    now: datetime,
+) -> tuple[list[tuple[KeywordWatch, list[RankObservation]]], list[str]]:
+    """감시마다 관측값을 매칭한다 — (매칭된 감시와 관측값 목록, 데이터 없는 활성 감시 키워드)."""
+    matched: list[tuple[KeywordWatch, list[RankObservation]]] = []
+    no_data: list[str] = []
+    for watch in watches:
+        key = normalize_keyword(watch.keyword)
+        rows = _rows_for_watch(watch, by_keyword.get(key, []))
+        if not rows:
+            if watch.status == "active":
+                no_data.append(watch.keyword)
+                # 확인은 했다 — 이 줄이 없으면 매번 평가를 돌려도 "한 번도 확인 안 함"으로 남는다.
+                watch.last_checked_at = now
+            continue
+        matched.append((watch, rows))
+    return matched, no_data
+
+
+def _upsert_snapshot(
+    db: Session,
+    watch: KeywordWatch,
+    rows: list[RankObservation],
+    existing: KeywordRankSnapshot | None,
+    *,
+    stat_date: date,
+    source: str,
+    now: datetime,
+) -> bool:
+    """감시 하나의 스냅샷을 새로 넣거나 기존 것을 고친다. 새로 넣었으면 True."""
+    avg_rank, impressions, clicks = _merge_observations(rows)
+    cost, conversions, conv_amount = _merge_performance(rows)
+    if existing is None:
+        db.add(
+            KeywordRankSnapshot(
+                company_id=watch.company_id,
+                watch_id=watch.id,
+                stat_date=stat_date,
+                avg_rank=avg_rank,
+                impressions=impressions,
+                clicks=clicks,
+                cost=cost,
+                conversions=conversions,
+                conv_amount=conv_amount,
+                source=source,
+            )
+        )
+        return True
+    existing.avg_rank = avg_rank
+    existing.impressions = impressions
+    existing.clicks = clicks
+    # 성과는 "없는 값으로 있는 값을 지우지 않는다". 같은 날짜를 비용·전환
+    # 컬럼이 빠진 보고서로 다시 올렸다고 이미 쌓인 매출이 사라지면 안 된다.
+    if cost is not None:
+        existing.cost = cost
+    if conversions is not None:
+        existing.conversions = conversions
+    if conv_amount is not None:
+        existing.conv_amount = conv_amount
+    existing.collected_at = now
+    return False
+
+
+def _recompute_streaks(
+    db: Session,
+    repo: KeywordWatchRepository,
+    matched: list[tuple[KeywordWatch, list[RankObservation]]],
+) -> None:
+    """flush 한 번 뒤 감시별 최근 이력을 한 쿼리로 가져와 활성 감시의 연속 이탈을 다시 센다."""
+    db.flush()
+    history_by_watch = repo.recent_desc_bulk(
+        [w.id for w, _ in matched], STREAK_WINDOW
+    )
+    for watch, _ in matched:
+        if watch.status == "active":
+            watch.breach_streak = compute_streak(
+                watch, history_by_watch.get(watch.id, [])
+            )
+
+
 def ingest_observations(
     db: Session,
     observations: list[RankObservation],
@@ -93,64 +175,33 @@ def ingest_observations(
     for obs in observations:
         by_keyword.setdefault(normalize_keyword(obs.keyword), []).append(obs)
 
-    matched_keywords: set[str] = set()
     now = datetime.now(timezone.utc)
 
     # 1단계 — 매칭만 먼저 끝낸다. 스냅샷 조회·이력 조회를 감시마다 반복하지 않고
     # 매칭된 것들에 대해 한 번씩만 날리기 위해서다.
     # (예전에는 감시 하나마다 get_snapshot 1쿼리 + recent_desc 1쿼리가 돌아,
     #  감시 N건이면 업로드마다 1+2N 쿼리였다.)
-    matched: list[tuple[KeywordWatch, list[RankObservation]]] = []
-    for watch in watches:
-        key = normalize_keyword(watch.keyword)
-        rows = _rows_for_watch(watch, by_keyword.get(key, []))
-        if not rows:
-            if watch.status == "active":
-                summary.watches_no_data.append(watch.keyword)
-                # 확인은 했다 — 이 줄이 없으면 매번 평가를 돌려도 "한 번도 확인 안 함"으로 남는다.
-                watch.last_checked_at = now
-            continue
-        matched_keywords.add(key)
-        summary.matched_watches += 1
-        matched.append((watch, rows))
+    matched, summary.watches_no_data = _match_watches(watches, by_keyword, now)
+    summary.matched_watches = len(matched)
+    matched_keywords = {normalize_keyword(w.keyword) for w, _ in matched}
 
     # 2단계 — 같은 날짜·출처의 기존 스냅샷을 한 쿼리로 가져와 upsert 한다.
     existing_by_watch = repo.get_snapshots_bulk(
         [w.id for w, _ in matched], stat_date, source
     )
     for watch, rows in matched:
-        avg_rank, impressions, clicks = _merge_observations(rows)
-        cost, conversions, conv_amount = _merge_performance(rows)
-        existing = existing_by_watch.get(watch.id)
-        if existing is None:
-            db.add(
-                KeywordRankSnapshot(
-                    company_id=watch.company_id,
-                    watch_id=watch.id,
-                    stat_date=stat_date,
-                    avg_rank=avg_rank,
-                    impressions=impressions,
-                    clicks=clicks,
-                    cost=cost,
-                    conversions=conversions,
-                    conv_amount=conv_amount,
-                    source=source,
-                )
-            )
+        inserted = _upsert_snapshot(
+            db,
+            watch,
+            rows,
+            existing_by_watch.get(watch.id),
+            stat_date=stat_date,
+            source=source,
+            now=now,
+        )
+        if inserted:
             summary.inserted += 1
         else:
-            existing.avg_rank = avg_rank
-            existing.impressions = impressions
-            existing.clicks = clicks
-            # 성과는 "없는 값으로 있는 값을 지우지 않는다". 같은 날짜를 비용·전환
-            # 컬럼이 빠진 보고서로 다시 올렸다고 이미 쌓인 매출이 사라지면 안 된다.
-            if cost is not None:
-                existing.cost = cost
-            if conversions is not None:
-                existing.conversions = conversions
-            if conv_amount is not None:
-                existing.conv_amount = conv_amount
-            existing.collected_at = now
             summary.updated += 1
 
         watch.last_checked_at = now
@@ -158,15 +209,7 @@ def ingest_observations(
     # 3단계 — 새 스냅샷이 조회에 보이도록 한 번만 flush 하고, 감시별 최근 이력을
     # 한 쿼리로 끌어와 연속 이탈을 재계산한다.
     if matched:
-        db.flush()
-        history_by_watch = repo.recent_desc_bulk(
-            [w.id for w, _ in matched], STREAK_WINDOW
-        )
-        for watch, _ in matched:
-            if watch.status == "active":
-                watch.breach_streak = compute_streak(
-                    watch, history_by_watch.get(watch.id, [])
-                )
+        _recompute_streaks(db, repo, matched)
 
     summary.unmatched_keywords = sorted(
         {

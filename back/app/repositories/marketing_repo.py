@@ -220,16 +220,17 @@ def _check_skipped_rows(db_df: pd.DataFrame) -> None:
         raise SaveConflictError(conflicts)
 
 
-def _delete_combo(conn, report_date, campaign_type, company_id: int) -> None:
+def _delete_combo(conn, report_date, campaign_type, company_id: int) -> int:
     # raw SQL 은 ORM 스코핑 밖이다 — company 조건을 빠뜨리면 같은 날짜·매체의
     # 타기업 행까지 지운다. 이 파일의 모든 raw 쿼리는 :cid 를 반드시 바인딩한다.
-    conn.execute(
+    result = conn.execute(
         text(
             "DELETE FROM marketing_data "
             "WHERE report_date = :d AND campaign_type = :c AND company_id = :cid"
         ),
         {"d": report_date, "c": campaign_type, "cid": company_id},
     )
+    return result.rowcount
 
 
 _KEY_COLUMNS = ["report_date", "campaign_type"]
@@ -495,14 +496,26 @@ class MarketingRepository:
         풀러의 커넥션 리셋을 피하려는 의도라 그대로 둔다.
         """
         db_df = _collapse_duplicate_keys(db_df)
-        has_authority_cols = "_has_media" in db_df.columns and "_has_conv" in db_df.columns
         combos = db_df[["report_date", "campaign_type"]].drop_duplicates()
+        undo_id = str(_uuid.uuid4())
+
+        db_df, diff, undo_rows, stale_combos = self._read_existing(db_df, combos)
+        undo_id = self._snapshot_or_abort(undo_id, undo_rows)
+        self._replace_rows(db_df, combos, stale_combos, undo_rows, undo_id)
+        return len(db_df), diff, undo_id
+
+    def _read_existing(
+        self, db_df: pd.DataFrame, combos: pd.DataFrame
+    ) -> tuple[pd.DataFrame, dict[str, dict[str, list[str]]], list[dict], list[tuple]]:
+        """1단계 — 읽기만. 덮어쓸 기존 행을 읽어 diff·스냅샷 행·지울 조합을 만든다.
+
+        authority 컬럼(_has_media/_has_conv)이 있으면 기존 값을 채운 뒤 그 컬럼을 지운다.
+        """
+        has_authority_cols = "_has_media" in db_df.columns and "_has_conv" in db_df.columns
         diff: dict[str, dict[str, list[str]]] = {}
         undo_rows: list[dict] = []
         stale_combos: list[tuple] = []
-        undo_id = str(_uuid.uuid4())
 
-        # 1단계 — 읽기만. 덮어쓸 기존 행을 모아 스냅샷과 diff 를 만든다.
         with engine.begin() as conn:
             for _, row in combos.iterrows():
                 ct = str(row["campaign_type"])
@@ -529,20 +542,27 @@ class MarketingRepository:
                         undo_rows.append({k: _json_safe(v) for k, v in r._mapping.items()})
 
                     if has_authority_cols:
-                        existing_row = dict(existing[0]._mapping)
-                        mask = (db_df["report_date"] == row["report_date"]) & (db_df["campaign_type"] == ct)
-                        for i in db_df.index[mask]:
-                            if not db_df.at[i, "_has_media"]:
-                                for f in self._MEDIA_FIELDS:
-                                    db_df.at[i, f] = existing_row[f]
-                            if not db_df.at[i, "_has_conv"]:
-                                for f in self._CONV_FIELDS:
-                                    db_df.at[i, f] = existing_row[f]
+                        self._keep_missing_groups(db_df, row["report_date"], ct, dict(existing[0]._mapping))
 
         if has_authority_cols:
             db_df = db_df.drop(columns=["_has_media", "_has_conv"])
+        return db_df, diff, undo_rows, stale_combos
 
-        # 2단계 — 아무것도 지우기 전에 스냅샷부터 남긴다.
+    def _keep_missing_groups(
+        self, db_df: pd.DataFrame, report_date, ct: str, existing_row: dict
+    ) -> None:
+        """이번 업로드에 없는 그룹(노출/클릭/비용 또는 전환)은 기존 DB 값으로 채운다(db_df 를 직접 고침)."""
+        mask = (db_df["report_date"] == report_date) & (db_df["campaign_type"] == ct)
+        for i in db_df.index[mask]:
+            if not db_df.at[i, "_has_media"]:
+                for f in self._MEDIA_FIELDS:
+                    db_df.at[i, f] = existing_row[f]
+            if not db_df.at[i, "_has_conv"]:
+                for f in self._CONV_FIELDS:
+                    db_df.at[i, f] = existing_row[f]
+
+    def _snapshot_or_abort(self, undo_id: str, undo_rows: list[dict]) -> str:
+        """2단계 — 아무것도 지우기 전에 스냅샷부터 남긴다. 실패하면 되돌릴 행이 있을 때만 중단하고, 없으면 undo_id="" 로 계속."""
         try:
             _save_undo_snapshot(undo_id, undo_rows, self.company_id)
         except Exception:
@@ -555,8 +575,17 @@ class MarketingRepository:
             # 업로드 자체를 막지 않도록 여기서는 계속 진행한다.
             logger.exception("되돌리기 스냅샷 저장 실패 — 되돌릴 기존 데이터가 없어 업로드는 계속합니다.")
             undo_id = ""
+        return undo_id
 
-        # 3단계 — 덮어쓰기. 실패하면 방금 남긴 스냅샷으로 되돌리고 그대로 올린다.
+    def _replace_rows(
+        self,
+        db_df: pd.DataFrame,
+        combos: pd.DataFrame,
+        stale_combos: list[tuple],
+        undo_rows: list[dict],
+        undo_id: str,
+    ) -> None:
+        """3단계 — 기존 행 삭제 + 새 행 삽입. 실패하면 스냅샷으로 되돌리고 그 예외를 올린다."""
         try:
             if stale_combos:
                 with engine.begin() as conn:
@@ -582,8 +611,6 @@ class MarketingRepository:
                 # 복구까지 실패하면 스냅샷은 DB 에 남아 있으므로 undo_id 로 되돌릴 수 있다.
                 logger.exception("복구 실패 — undo_id=%s 로 수동 복구가 필요합니다.", undo_id)
             raise
-
-        return len(db_df), diff, undo_id
 
     # ── 되돌리기 ──────────────────────────────────────────────────────────────
 
@@ -840,6 +867,11 @@ class MarketingRepository:
             .delete(synchronize_session=False)
         )
         return int(deleted)
+
+    def delete_row(self, report_date, campaign_type: str) -> int:
+        """(날짜, 매체) 한 조합의 자기 기업 행을 지우고 지운 행 수를 돌려준다."""
+        with engine.begin() as conn:
+            return _delete_combo(conn, report_date, campaign_type, self.company_id)
 
     def get_rows_by_period(self, year: int, month: int) -> list[MarketingData]:
         return (

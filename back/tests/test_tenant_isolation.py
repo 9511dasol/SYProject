@@ -67,8 +67,6 @@ def session_factory(monkeypatch):
     monkeypatch.setattr(task_store, "SessionLocal", factory)
     monkeypatch.setattr(repo_module, "SessionLocal", factory)
     monkeypatch.setattr(repo_module, "engine", engine)
-    # DELETE /rows 는 함수 안에서 app.core.database.engine 을 직접 임포트한다
-    monkeypatch.setattr("app.core.database.engine", engine)
 
     db = factory()
     db.add_all([
@@ -144,12 +142,12 @@ def test_marketing_summary_shows_only_own_company(client, actor):
 def test_deleting_another_companys_row_is_404(client, actor, session_factory):
     actor.act_as(2)  # A기업 — B기업 행과 같은 (날짜, 매체)를 지정해도 B 행은 안 지워진다
     # A 행을 먼저 지우면, 같은 키의 두 번째 시도는 "없음"이어야 한다
-    assert client.delete(
-        "/api/marketing/rows?report_date=2026-10-01&campaign_type=네이버"
-    ).status_code == 200
-    assert client.delete(
-        "/api/marketing/rows?report_date=2026-10-01&campaign_type=네이버"
-    ).status_code == 404
+    first = client.delete("/api/marketing/rows?report_date=2026-10-01&campaign_type=네이버")
+    assert first.status_code == 200
+    assert first.json() == {"deleted": 1, "message": "삭제되었습니다."}
+    second = client.delete("/api/marketing/rows?report_date=2026-10-01&campaign_type=네이버")
+    assert second.status_code == 404
+    assert second.json()["detail"] == "삭제할 행을 찾을 수 없습니다."
 
     db = session_factory()
     remaining = db.query(MarketingData).all()

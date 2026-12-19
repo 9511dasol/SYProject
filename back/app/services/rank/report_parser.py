@@ -32,6 +32,17 @@ _DEVICE_LABELS = {"pc/모바일매체", "pc/모바일", "디바이스", "매체"
 _COST_LABELS = {"총비용", "비용", "광고비", "총광고비"}
 _CONV_LABELS = {"전환수", "총전환수"}
 _CONV_AMOUNT_LABELS = {"전환매출액", "총전환매출액", "전환매출"}
+# 라벨 → 역할. 위에서부터 처음 맞는 역할에 붙고, 이미 찾은 역할은 앞 컬럼을 지킨다.
+_COLUMN_ROLES = {
+    "keyword": _KEYWORD_LABELS,
+    "rank": _RANK_LABELS,
+    "impressions": _IMP_LABELS,
+    "clicks": _CLICK_LABELS,
+    "device": _DEVICE_LABELS,
+    "cost": _COST_LABELS,
+    "conversions": _CONV_LABELS,
+    "conv_amount": _CONV_AMOUNT_LABELS,
+}
 
 # 합계 행은 키워드 칸에 이런 값이 온다 — 키워드로 적재하면 안 된다.
 # 파일 중간에 반복된 헤더 행은 여기서 거르지 않는다(_is_repeated_header 참고).
@@ -134,22 +145,10 @@ def _find_columns(df: pd.DataFrame) -> tuple[int, dict[str, int]]:
         for col_idx, label in enumerate(labels):
             if not label:
                 continue
-            if label in _KEYWORD_LABELS and "keyword" not in cols:
-                cols["keyword"] = col_idx
-            elif label in _RANK_LABELS and "rank" not in cols:
-                cols["rank"] = col_idx
-            elif label in _IMP_LABELS and "impressions" not in cols:
-                cols["impressions"] = col_idx
-            elif label in _CLICK_LABELS and "clicks" not in cols:
-                cols["clicks"] = col_idx
-            elif label in _DEVICE_LABELS and "device" not in cols:
-                cols["device"] = col_idx
-            elif label in _COST_LABELS and "cost" not in cols:
-                cols["cost"] = col_idx
-            elif label in _CONV_LABELS and "conversions" not in cols:
-                cols["conversions"] = col_idx
-            elif label in _CONV_AMOUNT_LABELS and "conv_amount" not in cols:
-                cols["conv_amount"] = col_idx
+            for role, role_labels in _COLUMN_ROLES.items():
+                if label in role_labels and role not in cols:
+                    cols[role] = col_idx
+                    break
         if "keyword" in cols and "rank" in cols:
             return row_idx, cols
     raise RankReportParseError(

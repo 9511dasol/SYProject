@@ -16,14 +16,17 @@
   · 변화 방향이 분해 기여액의 부호와 같다 — 다른 변화를 짚지 않는다
 
 원인은 단정하지 않는다. 이 날짜는 "확인해 볼 곳"이다.
+
+일별 시계열 준비(행 없는 날 0 채우기·집행 요일 판정 — _zero_fill/_active_weekdays)도 여기 있다.
 """
 
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 
 from app.services.insight.decomposition import Factor
 
@@ -149,3 +152,71 @@ def find_change_start(
     if abs(step) < MIN_LOG_CHANGE or (step > 0) != (direction > 0):
         return None
     return ChangeStart(day=points[k][0], before=before, after=after)
+
+
+# 요일 패턴을 따지려면 이만큼(일) 기록이 이어져 있어야 한다 — 그보다 짧으면 모든 요일을 집행일로 본다
+_WEEKDAY_PATTERN_MIN_DAYS = 14
+# 요일 패턴을 셀 때 한 주로 치는 최소 집행일 수
+_WEEK_MIN_DAYS = 3
+
+
+def _active_weekdays(days: set[date]) -> set[int]:
+    """매체가 집행하는 요일 — 기록이 있는 주(週)들에서 그 요일의 절반 이상에 기록이 있는 요일.
+
+    - 비율로 본다: 주말 행 한 건(주말 프로모션·시간대 경계)으로 주말이 집행일이 되지 않게
+    - 기록이 있는 주만 센다: 매일 집행하다 몇 주 멈춘 매체의 쉰 주가 모든 요일을 깎아, 멈춘 날이
+      채워지지 않거나 다음 집행 요일로 밀리지 않게
+    - 집행이 3일 이상인 주만 센다: 멈춘 뒤에도 가끔 남는 0원 행(늦게 잡힌 전환 등) 하나가 쉰 주를
+      "기록이 있는 주"로 만들지 않게 (days 에는 실제로 집행한 날만 넘긴다)
+    - 기록이 2주보다 짧거나 그런 주가 없는 매체는 패턴을 말할 수 없어 모든 요일
+    """
+    if not days:
+        return set()
+    first, last = min(days), max(days)
+    if (last - first).days + 1 < _WEEKDAY_PATTERN_MIN_DAYS:
+        return set(range(7))
+    per_week = Counter(d - timedelta(days=d.weekday()) for d in days)  # 주의 월요일 → 집행일 수
+    weeks = {w for w, n in per_week.items() if n >= _WEEK_MIN_DAYS}
+    if not weeks:
+        return set(range(7))
+    days = {d for d in days if d - timedelta(days=d.weekday()) in weeks}
+    occurs = Counter(
+        wd for w in weeks for wd in range(7) if first <= w + timedelta(days=wd) <= last
+    )
+    counts = Counter(d.weekday() for d in days)
+    return {wd for wd in range(7) if 2 * counts[wd] >= occurs[wd]}
+
+
+def _zero_fill(
+    daily: dict[str, list[DailyMetrics]], account_days: Collection[date], last: date
+) -> dict[str, list[DailyMetrics]]:
+    """매체마다 행이 없는 날을 0으로 채운다 — 행이 없는 날은 집행이 없던 날이다(baseline.fill_daily
+    와 같은 규칙). 채우지 않으면 광고를 멈춘 며칠이 그냥 빠져, 광고비 요인의 "언제부터"가 잡히지
+    않거나 어긋난다.
+
+    채우는 범위는 계정 기록이 있다고 말할 수 있는 날만이다:
+    - 계정 첫 기록일부터 — 그 전 날을 0으로 채우면 데이터를 처음 올린 날이 "0원 → X" 시작일이 된다
+    - 계정 기록이 하나라도 있는 달만 — 통째로 안 올린 달(두 달 전과 비교할 때 가운데 달)은 0이 아니다
+    - 그 매체가 집행하는 요일만(_active_weekdays) — 평일에만 집행하는 매체의 주말을 0으로 채우면
+      매주 두 번의 0이 계단을 덮어 예산 변경일을 못 찾는다
+    - last 까지 — 그 뒤 기록은 버린다(늦게 올라온 매체와 맞춤)
+    """
+    if not account_days:
+        return {media: [] for media in daily}
+    first = min(account_days)
+    months = {(d.year, d.month) for d in account_days}
+    span = [
+        first + timedelta(days=k)
+        for k in range((last - first).days + 1)
+        if ((first + timedelta(days=k)).year, (first + timedelta(days=k)).month) in months
+    ]
+    out: dict[str, list[DailyMetrics]] = {}
+    for media, days in daily.items():
+        by_day = {d.day: d for d in days}
+        weekdays = _active_weekdays({d.day for d in days if d.cost > 0 or d.imp > 0})
+        out[media] = [
+            by_day.get(d, DailyMetrics(day=d))
+            for d in span
+            if d in by_day or d.weekday() in weekdays
+        ]
+    return out

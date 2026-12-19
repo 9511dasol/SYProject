@@ -194,3 +194,131 @@ class TestCompareThreeMonths:
         google = next(m for m in result.by_media if m.campaign_type == "구글SA")
         assert google.prev2_missing is True
         assert google.prev2.cost == 0.0
+
+
+class TestCompareCharacterization:
+    """compare()를 단계로 나눌 때 값·호출 순서가 그대로인지 고정한다."""
+
+    # 전환수 합이 66.38000000000001 처럼 어긋나는 값들 — 합계의 round(..., 2)를 고정한다
+    MAPS = {
+        (2026, 6): {
+            "네이버SA": MediaKPI("네이버SA", cost=300.0, conversions=10.1, revenue=900.0),
+            "카카오SA": MediaKPI("카카오SA", cost=50.0, conversions=0.2, revenue=40.0),
+        },
+        (2026, 5): {
+            "네이버SA": MediaKPI("네이버SA", cost=200.0, conversions=40.2, revenue=1000.0),
+            "카카오SA": MediaKPI("카카오SA", cost=100.0, conversions=0.1, revenue=60.0),
+        },
+        (2026, 4): {
+            "네이버SA": MediaKPI("네이버SA", cost=100.0, conversions=1.1, revenue=800.0),
+            "구글SA": MediaKPI("구글SA", cost=10.0, conversions=2.2, revenue=5.0),
+        },
+        (2025, 6): {
+            "네이버SA": MediaKPI("네이버SA", cost=150.0, conversions=0.7, revenue=450.0),
+            "구글SA": MediaKPI("구글SA", cost=20.0, conversions=0.1, revenue=10.0),
+        },
+    }
+
+    def _compare(self, monkeypatch, **kwargs):
+        monkeypatch.setattr(
+            analysis_service, "_query_kpis", lambda _db, y, m, _cid: self.MAPS.get((y, m), {})
+        )
+        return AnalysisService(None, 1, **kwargs).compare(
+            2026, 6, 2026, 5, yoy_year=2025, yoy_month=6
+        )
+
+    def test_media_changes_and_trends(self, monkeypatch):
+        c = self._compare(monkeypatch, breakdown_enabled=False)
+        assert [m.campaign_type for m in c.by_media] == ["구글SA", "네이버SA", "카카오SA"]
+        naver = next(m for m in c.by_media if m.campaign_type == "네이버SA")
+        assert (naver.cost_chg, naver.conv_chg, naver.revenue_chg) == (
+            _safe_pct(300.0, 200.0), _safe_pct(10.1, 40.2), _safe_pct(900.0, 1000.0)
+        )
+        assert (naver.prev_cost_chg, naver.prev_conv_chg, naver.prev_revenue_chg) == (
+            _safe_pct(200.0, 100.0), _safe_pct(40.2, 1.1), _safe_pct(1000.0, 800.0)
+        )
+        assert (naver.yoy_cost_chg, naver.yoy_conv_chg, naver.yoy_revenue_chg) == (
+            _safe_pct(300.0, 150.0), _safe_pct(10.1, 0.7), _safe_pct(900.0, 450.0)
+        )
+        assert (naver.cost_trend, naver.conv_trend, naver.revenue_trend) == (
+            "2개월 연속 증가", "조정", "조정"
+        )
+        assert naver.yoy.cost == 150.0 and naver.yoy_missing is False
+        assert naver.prev2_missing is False
+        kakao = next(m for m in c.by_media if m.campaign_type == "카카오SA")
+        assert kakao.prev2_missing is True and kakao.yoy_missing is True
+        assert (kakao.prev_cost_chg, kakao.yoy_revenue_chg) == (0.0, 0.0)
+        google = next(m for m in c.by_media if m.campaign_type == "구글SA")
+        assert google.curr.cost == 0.0 and google.yoy.cost == 20.0
+        assert (google.cost_chg, google.prev_cost_chg) == (0.0, -100.0)
+
+    def test_totals_round_conversions_and_compute_changes(self, monkeypatch):
+        c = self._compare(monkeypatch, breakdown_enabled=False)
+        assert (c.curr_cost, c.prev_cost, c.prev2_cost, c.yoy_cost) == (350.0, 300.0, 110.0, 170.0)
+        assert (c.curr_conversions, c.prev_conversions, c.prev2_conversions, c.yoy_conversions) == (
+            10.3, 40.3, 3.3, 0.8
+        )
+        assert (c.curr_revenue, c.prev_revenue, c.prev2_revenue, c.yoy_revenue) == (
+            940.0, 1060.0, 805.0, 460.0
+        )
+        assert (c.cost_chg, c.conv_chg, c.revenue_chg) == (
+            _safe_pct(350.0, 300.0), _safe_pct(10.3, 40.3), _safe_pct(940.0, 1060.0)
+        )
+        assert (c.prev_cost_chg, c.prev_conv_chg, c.prev_revenue_chg) == (
+            _safe_pct(300.0, 110.0), _safe_pct(40.3, 3.3), _safe_pct(1060.0, 805.0)
+        )
+        assert (c.yoy_cost_chg, c.yoy_conv_chg, c.yoy_revenue_chg) == (
+            _safe_pct(350.0, 170.0), _safe_pct(10.3, 0.8), _safe_pct(940.0, 460.0)
+        )
+        assert (c.cost_trend, c.conv_trend, c.revenue_trend) == (
+            "2개월 연속 증가", "조정", "조정"
+        )
+        assert (c.has_prev2, c.has_yoy, c.prev_is_exact, c.yoy_is_exact) == (True, True, True, True)
+        assert (c.yoy_year, c.yoy_month) == (2025, 6)
+
+    def test_breakdowns_use_report_month_and_only_mom_gets_change_starts(self, monkeypatch):
+        calls = []
+
+        def fake_build(base, target, usual):
+            calls.append(("build", base, target, usual))
+            return ("bd", len(calls))
+
+        def fake_starts(_self, breakdown, *periods):
+            calls.append(("starts", breakdown, periods))
+            return ("with_starts", breakdown)
+
+        monkeypatch.setattr(analysis_service, "build_breakdown", fake_build)
+        monkeypatch.setattr(
+            AnalysisService, "usual_revenue_media", lambda _self, y, m: frozenset({(y, m)})
+        )
+        monkeypatch.setattr(AnalysisService, "_find_change_starts", fake_starts)
+        c = self._compare(monkeypatch)
+
+        curr, prev, yoy = self.MAPS[(2026, 6)], self.MAPS[(2026, 5)], self.MAPS[(2025, 6)]
+        assert calls == [
+            ("build", prev, curr, frozenset({(2026, 6)})),
+            ("starts", ("bd", 1), (2026, 6, 2026, 5)),
+            ("build", yoy, curr, frozenset({(2026, 6)})),
+        ]
+        assert c.breakdown == ("with_starts", ("bd", 1))
+        assert c.yoy_breakdown == ("bd", 3)
+
+    def test_flag_off_skips_both_breakdowns(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(analysis_service, "build_breakdown", lambda *args: calls.append(args))
+        c = self._compare(monkeypatch, breakdown_enabled=False)
+        assert c.breakdown is None and c.yoy_breakdown is None
+        assert calls == []  # 기능이 꺼지면 분해를 계산하지 않는다
+
+    def test_failed_breakdowns_are_logged_with_their_labels(self, monkeypatch, caplog):
+        def boom(*_args):
+            raise RuntimeError("분해 실패")
+
+        monkeypatch.setattr(analysis_service, "build_breakdown", boom)
+        c = self._compare(monkeypatch)
+        assert c.breakdown is None and c.yoy_breakdown is None
+        messages = [r.getMessage() for r in caplog.records]
+        assert messages == [
+            "전월 기여도 분해 계산 실패 — 분해 없이 계속합니다 (company=1)",
+            "전년 동월 기여도 분해 계산 실패 — 분해 없이 계속합니다 (company=1)",
+        ]

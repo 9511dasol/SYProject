@@ -328,3 +328,125 @@ def test_classify_splits_conversion_and_media_files(svc):
 
     assert [name for _, name in conv_files] == ["전환.csv"]
     assert [name for _, name in media_files] == ["매체.csv"]
+
+
+# ── 전환 없는 매체(카카오·미분류)의 비율 지표 ───────────────────────────────
+
+
+def test_kakao_and_unknown_media_keep_their_current_roas(svc):
+    """카카오는 roas 를 비용/비용(=1)로, 미분류는 0 으로 둔다 — 현재 동작을 고정한다.
+
+    roas 값을 바로잡는 것은 별도 결정이라, 리팩토링이 이 값을 바꾸지 않는지만 본다.
+    """
+    kakao = pd.DataFrame({
+        "시작일": ["2026-06-01", "2026-06-02"],
+        "노출수": ["1,000", "0"], "클릭수": ["50", "0"], "비용": ["10,000", "0"],
+    })
+    unknown = pd.DataFrame({
+        "일별": ["2026.06.01."], "캠페인유형": ["쇼핑검색"],
+        "노출수": ["300"], "클릭수": ["9"], "총비용": ["2,000"],
+    })
+
+    k = svc._calc_kakao_kpis(kakao)["카카오SA"]
+    u = svc._calc_unknown_as_kakao(unknown)["카카오SA"].iloc[0]
+
+    assert list(k["roas"]) == [1.0, 0.0]
+    assert u["roas"] == 0.0
+    for row in (k.iloc[0], u):
+        assert row["conv_rate"] == 0.0 and row["conv_cost"] == 0.0
+        assert row["signup"] == 0.0 and row["apply"] == 0.0
+
+
+def test_unknown_media_without_a_cost_column_counts_zero_cost(svc):
+    df = pd.DataFrame({
+        "일별": ["2026.06.01."], "캠페인유형": ["쇼핑검색"],
+        "노출수": ["1,200"], "클릭수": ["10"],
+    })
+
+    row = svc._calc_unknown_as_kakao(df)["카카오SA"].iloc[0]
+
+    assert row["impressions"] == 1200
+    assert row["cost"] == 0.0 and row["cpc"] == 0.0
+
+
+# ── 네이버 전환 피벗 ─────────────────────────────────────────────────────────
+
+
+def _naver_media_df() -> pd.DataFrame:
+    return pd.DataFrame({
+        "일별": ["2026.07.01.", "2026.07.02."],
+        "캠페인유형": ["파워링크", "파워링크"],
+        "노출수": [1000, 500], "클릭수": [100, 40], "총비용": [50000, 20000],
+    })
+
+
+def _naver_conv_df() -> pd.DataFrame:
+    return pd.DataFrame({
+        "일별": ["2026.07.01.", "2026.07.03.", "2026.07.01."],
+        "캠페인유형": ["파워링크", "파워링크", "쇼핑검색"],
+        "전환 유형": ["구매완료", "회원가입", "구매완료"],
+        "총 전환수": [3, 2, 7],
+        "총 전환매출액(원)": [90000, 0, 1000],
+    })
+
+
+def test_naver_conversions_join_only_onto_media_days(svc):
+    """매체에 없는 날짜의 네이버 전환은 버리고(left 조인), 없는 전환 유형은 0 이다."""
+    daily = svc._calc_kpis(_naver_media_df(), _naver_conv_df())["네이버SA"]
+
+    assert list(daily.columns[:6]) == [
+        "date", "impressions", "clicks", "cost",
+        "총 전환매출액(원)_구매완료", "총 전환매출액(원)_회원가입",
+    ]
+    assert "총 전환수_구매완료" in daily.columns
+    assert len(daily) == 2  # 07-03 전환은 매체에 없는 날짜라 빠진다
+    first, second = daily.iloc[0], daily.iloc[1]
+    assert first["purchase"] == 3 and first["revenue"] == 90000
+    assert first["signup"] == 0 and first["apply"] == 0.0
+    assert second["purchase"] == 0 and second["revenue"] == 0
+    assert first["total_conv"] == 3
+    assert first["roas"] == pytest.approx(90000 / 50000)
+    assert daily["apply"].dtype == float
+
+
+def test_media_without_naver_conversions_gets_zero_float_columns(svc):
+    for df_conv in (None, _naver_conv_df()[_naver_conv_df()["캠페인유형"] == "쇼핑검색"]):
+        daily = svc._calc_kpis(_naver_media_df(), df_conv)["네이버SA"]
+        for col in ("purchase", "signup", "apply", "revenue"):
+            assert daily[col].dtype == float
+            assert list(daily[col]) == [0.0, 0.0]
+        assert "총 전환수_구매완료" not in daily.columns
+
+
+def test_naver_conversion_only_upload_keeps_every_day(svc):
+    result = svc._calc_conv_only_kpis(_naver_conv_df())
+
+    assert set(result) == {"네이버SA"}  # 쇼핑검색은 매핑에 없는 유형이라 빠진다
+    daily = result["네이버SA"]
+    assert len(daily) == 2
+    assert "총 전환수_구매완료" in daily.columns
+    assert list(daily["purchase"]) == [3, 0]
+    assert list(daily["signup"]) == [0, 2]
+    assert daily["apply"].dtype == float and list(daily["apply"]) == [0.0, 0.0]
+    assert list(daily["impressions"]) == [0.0, 0.0]
+    assert list(daily["revenue"]) == [90000, 0]
+
+
+def _naver_conv_df_with_apply() -> pd.DataFrame:
+    """기본 네이버 전환에 '신청 완료' 전환(07-02, 4건)을 더한다."""
+    extra = pd.DataFrame({
+        "일별": ["2026.07.02."], "캠페인유형": ["파워링크"],
+        "전환 유형": ["신청 완료"], "총 전환수": [4], "총 전환매출액(원)": [0],
+    })
+    return pd.concat([_naver_conv_df(), extra], ignore_index=True)
+
+
+def test_naver_apply_conversion_maps_to_apply(svc):
+    """네이버 '신청 완료' 전환은 매체+전환·전환만 경로 모두에서 apply 로 간다."""
+    daily = svc._calc_kpis(_naver_media_df(), _naver_conv_df_with_apply())["네이버SA"]
+    assert list(daily["apply"]) == [0, 4]
+    assert list(daily["purchase"]) == [3, 0]
+
+    only = svc._calc_conv_only_kpis(_naver_conv_df_with_apply())["네이버SA"]
+    assert list(only["apply"]) == [0, 4, 0]
+    assert list(only["signup"]) == [0, 0, 2]
