@@ -5641,9 +5641,7 @@ export interface operations {
     suggest_headings_api_heading_suggest_post: {
         parameters: {
             query?: never;
-            header?: {
-                "X-Company-Id"?: string | null;
-            };
+            header?: never;
             path?: never;
             cookie?: never;
         };
@@ -5676,9 +5674,7 @@ export interface operations {
     analyze_endpoint_api_image_filter_analyze_post: {
         parameters: {
             query?: never;
-            header?: {
-                "X-Company-Id"?: string | null;
-            };
+            header?: never;
             path?: never;
             cookie?: never;
         };
@@ -5731,9 +5727,7 @@ export interface operations {
     backgrounds_endpoint_api_image_filter_backgrounds_post: {
         parameters: {
             query?: never;
-            header?: {
-                "X-Company-Id"?: string | null;
-            };
+            header?: never;
             path?: never;
             cookie?: never;
         };
@@ -5766,9 +5760,7 @@ export interface operations {
     edit_endpoint_api_image_filter_edit_post: {
         parameters: {
             query?: never;
-            header?: {
-                "X-Company-Id"?: string | null;
-            };
+            header?: never;
             path?: never;
             cookie?: never;
         };
@@ -5947,9 +5939,7 @@ export interface operations {
     resize_endpoint_api_image_resize_resize_post: {
         parameters: {
             query?: never;
-            header?: {
-                "X-Company-Id"?: string | null;
-            };
+            header?: never;
             path?: never;
             cookie?: never;
         };
